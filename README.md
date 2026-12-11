@@ -1,6 +1,6 @@
 # 页坞打印 · YewuPrint
 
-<img src="yewuprint.png" alt="页坞打印图标" width="88">
+<img src="yewu-print.png" alt="页坞打印图标" width="88">
 
 **让只有 USB 接口、没有网络功能的老打印机和标签机，立刻变成全屋/全办公室的“共享网络打印机”。**
 
