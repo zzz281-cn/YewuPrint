@@ -9,7 +9,9 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "pdfjs-dist": "6.5.438"
+    "@noble/hashes": "1.8.0",
+    "pdfjs-dist": "6.5.438",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "vite": "^7.0.0"

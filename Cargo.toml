@@ -1,6 +1,6 @@
 [package]
 name = "print-hub-q5"
-version = "0.1.3"
+version = "2.2.0"
 edition = "2024"
 publish = false
 default-run = "print-hub"

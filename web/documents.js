@@ -10,10 +10,14 @@ export async function openPdf(file) {
     return {
       pages: document.numPages,
       dispose: () => task.destroy(),
-      async page(number) {
+      async size(number) {
+        const view=(await document.getPage(number)).getViewport({scale:1});
+        return {width:view.width*25.4/72,height:view.height*25.4/72};
+      },
+      async page(number, maxSize=2400) {
         const page = await document.getPage(number);
         const original = page.getViewport({ scale: 1 });
-        const scale = 2400 / Math.max(original.width, original.height);
+        const scale = maxSize / Math.max(original.width, original.height);
         const viewport = page.getViewport({ scale });
         const canvas = window.document.createElement('canvas');
         canvas.width = Math.ceil(viewport.width);

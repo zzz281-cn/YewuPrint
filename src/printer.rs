@@ -21,6 +21,13 @@ const BLOCKED_STATUS: u32 = PRINTER_STATUS_OFFLINE
     | PRINTER_STATUS_PAPER_JAM;
 
 pub struct Printer(PRINTER_HANDLE);
+#[derive(Debug, PartialEq, Eq)]
+pub enum JobState {
+    Active,
+    Printed,
+    Deleted,
+    Missing,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Binding {
@@ -48,8 +55,13 @@ impl fmt::Display for Binding {
 }
 
 impl Printer {
+    #[allow(dead_code)]
     pub fn open() -> io::Result<Self> {
-        let name = wide(QUEUE);
+        Self::named(QUEUE)
+    }
+
+    pub fn named(queue: &str) -> io::Result<Self> {
+        let name = wide(queue);
         let mut handle = PRINTER_HANDLE::default();
         // The queue name remains valid for the call. The resulting handle is owned by Self.
         if unsafe { OpenPrinterW(name.as_ptr(), &mut handle, ptr::null()) } == 0 {
@@ -137,13 +149,18 @@ impl Printer {
 
     #[allow(dead_code)] // Used by the standalone hardware probe.
     pub fn job_active(&self, id: u32, title: &str) -> io::Result<bool> {
+        Ok(self.job_state(id, title)? == JobState::Active)
+    }
+    pub fn job_state(&self, id: u32, title: &str) -> io::Result<JobState> {
         let result = spooler_buffer(|data, len, needed| unsafe {
             GetJobW(self.0, id, 1, data, len, needed)
         });
         let buffer = match result {
             Ok(buffer) => buffer,
             // Windows returns ERROR_INVALID_PARAMETER after this job leaves the queue.
-            Err(error) if matches!(error.raw_os_error(), Some(2 | 87)) => return Ok(false),
+            Err(error) if matches!(error.raw_os_error(), Some(2 | 87)) => {
+                return Ok(JobState::Missing);
+            }
             Err(error) => return Err(error),
         };
         if buffer.len() * size_of::<usize>() < size_of::<JOB_INFO_1W>() {
@@ -154,8 +171,17 @@ impl Printer {
         // Level 1 returns JOB_INFO_1W; the document name also lives in this buffer.
         let info = unsafe { &*buffer.as_ptr().cast::<JOB_INFO_1W>() };
         let name = spooler_string(&buffer, info.pDocument)?;
-        Ok(name == title
-            && info.Status & (JOB_STATUS_COMPLETE | JOB_STATUS_PRINTED | JOB_STATUS_DELETED) == 0)
+        Ok(if name != title {
+            JobState::Missing
+        } else if info.Status & JOB_STATUS_PRINTED != 0 {
+            JobState::Printed
+        } else if info.Status & JOB_STATUS_DELETED != 0 {
+            JobState::Deleted
+        } else if info.Status & JOB_STATUS_COMPLETE != 0 {
+            JobState::Printed
+        } else {
+            JobState::Active
+        })
     }
 }
 

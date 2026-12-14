@@ -1,0 +1,153 @@
+/* Print gestures and physical rulers */
+#document-canvas {touch-action:none;cursor:grab}
+#document-canvas:active {cursor:grabbing}
+.ruler {border:0;pointer-events:none;height:15px}
+.ruler-width {bottom:100%;left:0}
+.ruler-length {top:0;left:100%;width:15px;right:auto}
+.ruler-length canvas {display:block}
+.ruler-width canvas {display:block}
+#camera {display:none}
+#photo-tools {border:0;border-radius:20px;box-shadow:var(--shadow);padding:22px;width:min(94vw,780px);max-height:95dvh}
+#photo-tools::backdrop {background:rgba(0,0,0,.22);backdrop-filter:blur(6px)}
+#edit-stage {display:grid;place-items:center;background:var(--background);border-radius:14px;padding:20px;min-width:0}
+#edit-canvas {max-width:100%;max-height:55dvh;width:auto;height:auto;touch-action:none;cursor:crosshair}
+#photo-tip {font-size:14px;margin:12px 0}
+#photo-tools .toolset {justify-content:flex-end}
+#photo-reset {margin-right:auto}
+#job-filters {display:flex;align-items:center;gap:12px;margin-bottom:16px}
+#job-filters select {width:auto}
+#job-filters input {flex:1;min-width:0}
+#usage {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:20px;gap:16px}
+#usage span {display:block;color:var(--secondary);font-size:14px}
+#usage strong {display:block;font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}
+#usage-note {margin:12px 4px 18px;font-size:13px}
+#batch-result {padding:16px 22px;margin-bottom:18px;overflow-wrap:anywhere}
+#batch-result.needs-review {border:1px solid var(--blue)}
+#batch-states p {font-size:14px;margin-top:6px}
+#batch-result.needs-review #batch-states {font-weight:600}
+#job-list .live-job-info {overflow-wrap:anywhere}
+#job-list .live-job-info small {white-space:normal;overflow:visible}
+#job-list .live-actions {flex-shrink:0}
+@media(max-width:960px),(pointer:coarse) {
+  #camera {display:inline-flex}
+  #photo-tools .toolset button,#print-tools .toolset button,.stage-controls button {min-height:40px;min-width:36px}
+  .control,input,select {font-size:16px}
+  #job-filters {flex-wrap:wrap;gap:8px}
+  #job-filters input {flex:1 1 100%}
+  #usage {grid-template-columns:repeat(2,1fr)}
+  .stage-meta > div {min-width:0}
+  #stage-format {max-width:45vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  .preview-panel .panel-heading .heading-icon {display:none}
+}
+@media(max-width:620px) {
+  .preview-panel .panel-heading h2 {font-size:16px;white-space:nowrap}
+  .preview-panel .toolset {gap:8px}
+  .preview-panel .toolset .text-button {font-size:13px}
+  .preview-panel #preview-kind {display:none}
+  .preview-panel #preview-kind[data-crop] {display:inline-flex;position:absolute;z-index:1;bottom:6px;right:8px;background:var(--surface)}
+  .preview-panel {position:relative}
+  #job-list .live-actions {flex-wrap:wrap}
+  .stage-meta {font-size:12px}
+  .stage-meta > div {flex-direction:column}
+  #photo-tools {padding:14px}
+  #photo-tools .toolset {gap:9px}
+  .upload-actions {flex-shrink:0}
+  .upload-area .button {padding-inline:10px}
+  #print-tools {overscroll-behavior:contain}
+  .sidebar-nav a {min-height:44px}
+}
+@media(max-height:740px) and (max-width:960px) {
+  .print-grid .panel {padding:10px}
+  .settings-fields {row-gap:6px}
+  .settings-panel .control {min-height:34px;height:34px}
+  .settings-panel .panel-heading {margin-bottom:6px}
+  .settings-fields .field {gap:3px}
+  .submit-area {padding-top:6px}
+  .settings-fields .position-fields {padding-block:0}
+}
+
+/* Keep the sheet between the controls, even when the warning is absent. */
+.preview-stage {grid-template-rows:auto auto minmax(0,1fr) auto auto}
+.sheet-viewport {grid-row:3}
+.stage-controls {grid-row:5}
+#clip-warning {grid-row:4}
+.preview-actions,.position-actions,#clip-warning,#paper-notice {display:flex;align-items:center;gap:10px;font-size:13px;line-height:1.45}
+.preview-actions {grid-row:2;justify-content:center}
+.preview-actions .segmented {background:rgba(0,0,0,.045)}
+.preview-actions .segmented button {min-height:28px;font-size:13px}
+.preview-actions .text-button,.position-actions .text-button,#clip-warning button,#paper-notice button {font-size:13px;white-space:nowrap}
+.preview-actions button:disabled {color:var(--muted);opacity:.55}
+.position-actions {position:absolute;top:-22px;right:0}
+.position-actions #reset-position {position:static}
+#document-canvas:not([data-moving]) {touch-action:pan-x pan-y pinch-zoom}
+#document-canvas[data-moving] {cursor:move}
+#paper-notice,#clip-warning {justify-content:space-between;flex-wrap:wrap;gap:4px 10px}
+#paper-notice {margin-bottom:6px}
+#clip-warning {padding:4px 8px;border-radius:10px;background:white}
+#batch-choice {border:0;border-radius:20px;padding:24px;width:min(92vw,460px);box-shadow:var(--shadow)}
+#batch-choice::backdrop {background:rgba(0,0,0,.2);backdrop-filter:blur(5px)}
+#choice-info {font-size:14px;white-space:pre-line;overflow-wrap:anywhere;margin-block:18px;max-height:52dvh;overflow:auto}
+#batch-choice form {justify-content:flex-end}
+#batch-info,#preset-queue {overflow-wrap:anywhere}
+.batch-hint,#batch-info,#preset-tools p {font-size:14px}
+#preset-tools .toolset input {flex:1;min-width:120px}
+#batch-bulk input {max-width:120px}
+#batch-list .tool-item img {flex:none}
+#batch-list .tool-item .item-qty {width:74px;padding-inline:8px}
+#batch-list .tool-item input {padding-inline:10px}
+#batch-list .tool-item button {white-space:nowrap}
+#batch-list .tool-item button:first-of-type {white-space:normal}
+#batch-list .tool-item {font-size:14px}
+#batch-list .item-qty::-webkit-inner-spin-button {display:none}
+#preview-kind[data-crop] {display:none}
+@media(max-width:1150px){
+  .preview-panel #preview-kind {display:none}
+  .settings-panel .toolset {gap:10px}
+}
+@media(max-width:620px){
+  #batch-list .tool-item {flex-wrap:wrap}
+  #batch-list .tool-item button:first-of-type {flex-basis:calc(100% - 48px)}
+  #batch-list .tool-item input {flex:1}
+  #batch-list .tool-item .item-qty {flex:0 0 64px}
+  #batch-bulk {gap:8px}
+  #batch-bulk input {min-width:0;flex:1;padding-inline:8px}
+  #batch-list .tool-item input,#batch-bulk input {font-size:16px}
+  #batch-list button {min-height:36px}
+  .preview-actions {gap:9px}
+  .preview-actions .segmented button {min-height:34px;padding:0 6px}
+  .preview-actions .text-button {min-height:34px}
+  .settings-panel .heading-icon {display:none}
+  .settings-panel .panel-heading h2 {font-size:17px}
+  .stage-controls {gap:4px}
+  .stage-controls:has(#page-count) .feed-indicator {font-size:11px}
+  .preview-panel #preview-kind[data-crop] {display:none}
+  #clip-warning {font-size:12px}
+  .job-summary {font-size:12px}
+  .toolset .text-button {font-size:13px}
+}
+@media(max-height:760px){
+  .preview-stage {gap:3px}
+  .settings-fields {row-gap:7px}
+}
+
+
+#summary-printer {display:none}
+#batch-list .tool-item label {display:flex;align-items:center;gap:5px;font-size:13px;color:var(--secondary);white-space:nowrap}
+#batch-list .tool-item label input {color:var(--ink);width:104px;min-width:0}
+#batch-list .tool-item label .item-qty {width:62px}
+#batch-list .tool-item img {flex:0 0 auto}
+@media(max-width:740px){
+  #batch-list .tool-item {flex-wrap:wrap;gap:6px}
+  #batch-list .tool-item button:first-of-type {flex-basis:calc(100% - 50px)}
+  #batch-list .tool-item label {flex:1}
+  #batch-list .tool-item label input {width:100%}
+  #batch-list .tool-item label .item-qty {width:100%;min-width:52px}
+}
+@media(max-width:960px){
+  .print-grid[data-print-pane="preview"] #summary-printer {display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:78vw;margin-bottom:2px}
+}
+@media(max-width:480px){
+  #batch-list .tool-item label {flex-basis:45%}
+  #batch-list .tool-item button:not(:first-of-type) {padding-inline:10px}
+  #batch-list .tool-item label input {font-size:16px}
+}

@@ -151,10 +151,11 @@ impl Reply {
 pub(crate) async fn handle(
     State(desk): State<Arc<Desk>>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
-    Path(name): Path<String>,
+    Path(params): Path<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
+    let name = params["name"].clone();
     if headers.contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -164,13 +165,28 @@ pub(crate) async fn handle(
     {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
-    let Some(message) = Message::parse(&bytes) else {
+    let Some(mut message) = Message::parse(&bytes) else {
         let mut fallback = [1, 1, 0, 0, 0, 0, 0, 0];
         if let Some(id) = bytes.get(4..8) {
             fallback[4..8].copy_from_slice(id);
         }
         return Reply::new(fallback, BAD).finish();
     };
+    let path_id;
+    if let Some(id) = params.get("job") {
+        let Ok(number) = id.parse::<u32>() else {
+            return Reply::new(message.header, BAD).finish();
+        };
+        if !matches!(message.operation, 6 | 8 | 9)
+            || message.job_id().is_some_and(|other| other != number)
+        {
+            return Reply::new(message.header, BAD).finish();
+        }
+        if message.job_id().is_none() {
+            path_id = number.to_be_bytes();
+            message.values.push(("job-id", &path_id));
+        }
+    }
     if !OPERATIONS.contains(&message.operation) {
         return Reply::new(message.header, 0x0501).finish();
     }
@@ -199,24 +215,34 @@ async fn handle_operation(
     message: Message<'_>,
 ) -> Result<Reply, u16> {
     let mut reply = Reply::new(message.header, OK);
-    let read_caps = || {
-        let name = name.to_owned();
-        tokio::task::spawn_blocking(move || printing::capabilities(&name))
-    };
     match message.operation {
         11 => {
-            let caps = read_caps()
-                .await
-                .map_err(|_| INTERNAL)?
-                .map_err(|_| INTERNAL)?;
-            describe_printer(&mut reply, name, uri, &caps);
+            let caps = desk.read_caps(name.to_owned()).await.map_err(|_| BUSY)?;
+            let waiting = desk
+                .store
+                .jobs("", true)
+                .iter()
+                .filter(|j| {
+                    j.printer == name
+                        && matches!(
+                            j.status,
+                            Status::Receiving | Status::Queued | Status::Held | Status::Delivering
+                        )
+                        && j.windows_id.is_none()
+                })
+                .count() as u32;
+            describe_printer(
+                &mut reply,
+                name,
+                uri,
+                &caps,
+                waiting,
+                desk.started.elapsed().as_secs() as u32,
+            );
         }
         2 | 4 | 5 => {
             let _upload = desk.uploads.try_acquire().map_err(|_| BUSY)?;
-            let caps = read_caps()
-                .await
-                .map_err(|_| INTERNAL)?
-                .map_err(|_| INTERNAL)?;
+            let caps = desk.read_caps(name.to_owned()).await.map_err(|_| BUSY)?;
             let copies = message.number("copies").unwrap_or(1);
             if !(1..=99).contains(&copies) {
                 return Err(UNSUPPORTED);
@@ -250,6 +276,7 @@ async fn handle_operation(
                 printer: name.to_owned(),
                 options,
                 copies: copies as u16,
+                usage: None,
                 status: if message.operation == 5 {
                     Status::Receiving
                 } else {
@@ -257,13 +284,17 @@ async fn handle_operation(
                 },
                 windows_id: None,
                 created: now(),
+                expires: None,
                 error: None,
             };
             let saved = desk.store.add(job, message.document).map_err(|_| BUSY)?;
             describe_job(&mut reply, &saved, uri);
         }
         6 | 8 | 9 => {
-            let jobs = desk.store.jobs(owner, false);
+            let mut jobs = desk.store.jobs(owner, false);
+            if message.operation == 9 {
+                jobs = live_jobs(jobs, name).await?;
+            }
             let id = message.job_id().ok_or(BAD)?;
             let job = jobs
                 .iter()
@@ -316,9 +347,8 @@ async fn handle_operation(
         }
         10 => {
             let completed = message.text("which-jobs") == Some("completed");
-            for job in desk
-                .store
-                .jobs(owner, false)
+            for job in live_jobs(desk.store.jobs(owner, false), name)
+                .await?
                 .iter()
                 .filter(|job| job.printer == name)
             {
@@ -334,6 +364,36 @@ async fn handle_operation(
         _ => return Err(0x0501),
     }
     Ok(reply)
+}
+
+// Reconcile without changing persisted state or replaying a job.
+async fn live_jobs(mut jobs: Vec<Job>, name: &str) -> Result<Vec<Job>, u16> {
+    let name = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use crate::q5_usb::JobState;
+        let mut printer = None;
+        for job in jobs
+            .iter_mut()
+            .filter(|j| j.printer == name && j.status == Status::HandedOff)
+        {
+            if let Some(id) = job.windows_id {
+                let p = printer.get_or_insert_with(|| crate::q5_usb::Printer::named(&name));
+                match p
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| p.job_state(id, &job.title()).ok())
+                {
+                    Some(JobState::Active) => job.status = Status::Delivering,
+                    Some(JobState::Deleted) => job.status = Status::Canceled,
+                    Some(JobState::Printed) => {}
+                    Some(JobState::Missing) | None => job.status = Status::Uncertain,
+                }
+            }
+        }
+        jobs
+    })
+    .await
+    .map_err(|_| INTERNAL)
 }
 
 fn supported_document(bytes: &[u8]) -> bool {
@@ -406,7 +466,14 @@ fn options(message: &Message<'_>, caps: &Capabilities) -> Result<Options, u16> {
     Ok(settings)
 }
 
-fn describe_printer(out: &mut Reply, name: &str, uri: &str, caps: &Capabilities) {
+fn describe_printer(
+    out: &mut Reply,
+    name: &str,
+    uri: &str,
+    caps: &Capabilities,
+    waiting: u32,
+    uptime: u32,
+) {
     out.group(4);
     out.string(0x45, "printer-uri-supported", uri);
     out.string(0x44, "uri-authentication-supported", "none");
@@ -414,15 +481,29 @@ fn describe_printer(out: &mut Reply, name: &str, uri: &str, caps: &Capabilities)
     out.string(0x42, "printer-name", name);
     out.string(0x41, "printer-info", name);
     out.string(0x41, "printer-make-and-model", "Print Hub Windows Driver");
-    out.integer(0x23, "printer-state", if caps.offline { 5 } else { 3 });
+    out.integer(
+        0x23,
+        "printer-state",
+        if caps.offline {
+            5
+        } else if caps.queued > 0 {
+            4
+        } else {
+            3
+        },
+    );
     out.string(
         0x44,
         "printer-state-reasons",
         if caps.offline { "offline" } else { "none" },
     );
-    out.flag("printer-is-accepting-jobs", true);
-    out.integer(0x21, "queued-job-count", 0);
-    out.integer(0x21, "printer-up-time", 1);
+    out.flag("printer-is-accepting-jobs", !caps.offline);
+    out.integer(
+        0x21,
+        "queued-job-count",
+        caps.queued.saturating_add(waiting),
+    );
+    out.integer(0x21, "printer-up-time", uptime);
     out.strings(0x44, "ipp-versions-supported", ["1.1", "2.0"]);
     for (index, op) in OPERATIONS.iter().enumerate() {
         out.integer(
@@ -518,7 +599,8 @@ fn describe_job(out: &mut Reply, job: &Job, uri: &str) {
         Status::Queued => 3,
         Status::Delivering => 5,
         Status::Canceled => 7,
-        Status::Failed | Status::Uncertain => 8,
+        Status::Failed => 8,
+        Status::Uncertain => 9,
         Status::HandedOff => 9,
     };
     out.group(2);
@@ -527,13 +609,21 @@ fn describe_job(out: &mut Reply, job: &Job, uri: &str) {
     out.string(0x45, "job-printer-uri", uri);
     out.string(0x42, "job-name", &job.filename);
     out.integer(0x23, "job-state", state);
+    if job.status == Status::Uncertain {
+        out.string(
+            0x41,
+            "job-state-message",
+            "Windows delivery outcome unknown. Check the printer before retrying.",
+        );
+    }
     out.string(
         0x44,
         "job-state-reasons",
         match job.status {
             Status::Receiving => "job-data-insufficient",
-            Status::HandedOff => "job-completed-with-warnings",
-            Status::Failed | Status::Uncertain => "aborted-by-system",
+            Status::HandedOff => "job-completed-successfully",
+            Status::Failed => "aborted-by-system",
+            Status::Uncertain => "job-completed-with-warnings",
             Status::Canceled => "job-canceled-by-user",
             _ => "none",
         },

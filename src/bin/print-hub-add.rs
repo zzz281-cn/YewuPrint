@@ -88,7 +88,7 @@ mod windows {
         let code = script(&format!(
             r"$env:PSModulePath=Join-Path $PSHOME 'Modules'; Import-Module (Join-Path $PSHOME 'Modules\PrintManagement\PrintManagement.psd1') -ErrorAction Stop; {action}"
         ));
-        let output = powershell(&code)?;
+        let output = powershell(&format!("{code}\nexit (Invoke-PrinterStep)"))?;
         let outcome = match output.status.code() {
             Some(0) => Outcome::Added,
             Some(122) => Outcome::Canceled,
@@ -124,25 +124,27 @@ mod windows {
         format!(
             r#"
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
+function Invoke-PrinterStep {{
 $action={action}
-try {{ & ([ScriptBlock]::Create($action)); exit 0 }}
+try {{ & ([ScriptBlock]::Create($action)); return 0 }}
 catch {{
     $failure=$_
     $denied=$failure.Exception -is [UnauthorizedAccessException] -or
         $failure.Exception.HResult -in @(-2147024891,-2147024156) -or
         $failure.CategoryInfo.Category -eq 'PermissionDenied' -or
         $failure.FullyQualifiedErrorId -match '0x80070005|0x800702e4|AccessDenied'
-    if (!$denied) {{ [Console]::WriteLine($failure.Exception.Message); exit 1 }}
+    if (!$denied) {{ [Console]::WriteLine($failure.Exception.Message); return 1 }}
     $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(
         ('try {{ ' + $action + '; exit 0 }} catch {{ exit 1 }}')))
     try {{
         $child=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
             '-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -Verb RunAs -WindowStyle Hidden -PassThru -Wait -ErrorAction Stop
-        exit $child.ExitCode
+        return $child.ExitCode
     }} catch {{
-        if ($_.Exception.NativeErrorCode -eq 1223 -or $_.Exception.InnerException.NativeErrorCode -eq 1223) {{ exit 122 }}
-        [Console]::WriteLine($_.Exception.Message); exit 1
+        if ($_.Exception.NativeErrorCode -eq 1223 -or $_.Exception.InnerException.NativeErrorCode -eq 1223) {{ return 122 }}
+        [Console]::WriteLine($_.Exception.Message); return 1
     }}
+}}
 }}"#
         )
     }
@@ -154,28 +156,34 @@ catch {{
         #[test]
         fn asks_for_elevation_only_after_a_permission_error() {
             let action = script("Add-Printer -IppURL 'ipp://printer.local/ipp/print'");
+            let mut code = format!(
+                "{action}\nfunction Start-Process {{ $script:prompts++; [pscustomobject]@{{ExitCode=37}} }}\n"
+            );
             for (mock, expected) in [
+                (
+                    "function Add-Printer { throw [InvalidOperationException]::new('test printer unavailable') }",
+                    1,
+                ),
                 ("function Add-Printer { }", 0),
                 (
                     "function Add-Printer { throw [UnauthorizedAccessException]::new('test access denied') }",
                     37,
                 ),
-                (
-                    "function Add-Printer { throw [InvalidOperationException]::new('test printer unavailable') }",
-                    1,
-                ),
             ] {
-                let code = format!(
-                    "{mock}; function Start-Process {{ [pscustomobject]@{{ExitCode=37}} }}; {action}"
-                );
-                let result = powershell(&code).unwrap();
-                assert_eq!(
-                    result.status.code(),
-                    Some(expected),
-                    "{}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
+                let prompts = i32::from(expected == 37);
+                code.push_str(&format!("{mock}\n$script:prompts=0\n$rc=Invoke-PrinterStep\nif ($rc -ne {expected} -or $script:prompts -ne {prompts}) {{throw 'unexpected outcome for {expected}'}}\n"));
             }
+            code.push_str("[Console]::WriteLine('all outcomes checked'); exit 0");
+            let start = std::time::Instant::now();
+            let result = powershell(&code).unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("all outcomes checked"),
+                "elapsed {:?}, {:?}, stdout {stdout}, stderr {}",
+                start.elapsed(),
+                result.status.code(),
+                String::from_utf8_lossy(&result.stderr)
+            );
         }
     }
 }

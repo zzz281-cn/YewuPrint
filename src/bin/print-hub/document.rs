@@ -1,4 +1,4 @@
-use image::{ImageFormat, ImageReader, Limits, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use std::{
     io::{self, Cursor},
     path::Path,
@@ -151,5 +151,11 @@ fn decode(bytes: &[u8], format: ImageFormat) -> io::Result<RgbaImage> {
     limits.max_image_height = Some(10000);
     limits.max_alloc = Some(128 * 1024 * 1024);
     decoder.limits(limits);
-    Ok(decoder.decode().map_err(io::Error::other)?.to_rgba8())
+    let mut source = decoder.into_decoder().map_err(io::Error::other)?;
+    let orientation = source
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(source).map_err(io::Error::other)?;
+    image.apply_orientation(orientation);
+    Ok(image.into_rgba8())
 }

@@ -9,7 +9,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -150,16 +150,15 @@ fn run(
         .trim()
         .parse()?;
     let web = Site::open(&root)?;
-    let lan_host = if address.ip().is_loopback() {
-        None
-    } else {
-        lan_host()
-    };
     let desk = Arc::new(Desk {
         store: Store::open(root.join("data"))?,
         uploads: Semaphore::new(2),
-        lan_host,
-        device: Mutex::new(()),
+        drivers: Arc::new(Semaphore::new(4)),
+        reads: Default::default(),
+        layouts: Default::default(),
+        lan: !address.ip().is_loopback(),
+        started: std::time::Instant::now(),
+        q5_device: Mutex::new(()),
         discovery: Arc::new(Discovery::new()),
         enrollment: Enrollment::open(&root, address.port()).map(Arc::new),
     });
@@ -174,7 +173,20 @@ fn run(
     let server = routes(desk, web);
     runtime.block_on(async move {
         let socket = TcpListener::bind(address).await?;
-        let worker = std::thread::spawn(move || worker(&work, &work_root, &stop));
+        let cleanup = work.clone();
+        tokio::spawn(async move {
+            loop {
+                let desk = cleanup.clone();
+                let _ = system(move || desk.store.purge(86400)).await;
+                tokio::time::sleep(Duration::from_secs(900)).await;
+            }
+        });
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let (desk, root, stop) = (work.clone(), work_root.clone(), stop.clone());
+                std::thread::spawn(move || worker(&desk, &root, &stop))
+            })
+            .collect();
         let result = async {
             if let Some(handle) = status {
                 report(handle, ServiceState::Running, 0)?;
@@ -193,9 +205,12 @@ fn run(
         }
         .await;
         stop_worker.store(true, Ordering::Release);
+        work.store.wake();
         let (finished, wait) = oneshot::channel();
         std::thread::spawn(move || {
-            let _ = worker.join();
+            for worker in workers {
+                let _ = worker.join();
+            }
             let _ = finished.send(());
         });
         let _ = tokio::time::timeout(Duration::from_secs(15), wait).await;
@@ -218,7 +233,7 @@ fn worker(desk: &Desk, root: &FilePath, stop: &AtomicBool) {
         let job = match desk.store.claim() {
             Ok(Some(job)) => job,
             Ok(None) => {
-                std::thread::sleep(Duration::from_millis(350));
+                desk.store.wait(stop);
                 continue;
             }
             Err(error) => {
@@ -228,7 +243,9 @@ fn worker(desk: &Desk, root: &FilePath, stop: &AtomicBool) {
             }
         };
         let result = Document::open(&desk.store.document(&job.id)).and_then(|document| {
-            let _exclusive = desk.device.lock().unwrap();
+            let _exclusive = (job.options.width.is_some()
+                && printing::queue_link(&job.printer)?.is_q5())
+            .then(|| desk.q5_device.lock().unwrap());
             printing::deliver(
                 &job.printer,
                 &job.title(),
@@ -246,7 +263,8 @@ fn worker(desk: &Desk, root: &FilePath, stop: &AtomicBool) {
         });
         let changed = desk.store.change(&job.id, |row| {
             match result {
-                Ok(id) => {
+                Ok((id, stats)) => {
+                    row.usage = Some(stats);
                     row.status = Status::HandedOff;
                     row.windows_id = Some(id);
                 }
@@ -273,8 +291,12 @@ fn worker(desk: &Desk, root: &FilePath, stop: &AtomicBool) {
 pub(crate) struct Desk {
     pub(crate) store: Store,
     pub(crate) uploads: Semaphore,
-    lan_host: Option<Ipv4Addr>,
-    device: Mutex<()>,
+    drivers: Arc<Semaphore>,
+    reads: Cache<printing::Capabilities>,
+    layouts: Cache<printing::Layout>,
+    lan: bool,
+    pub(crate) started: std::time::Instant,
+    q5_device: Mutex<()>,
     discovery: Arc<Discovery>,
     enrollment: Option<Arc<Enrollment>>,
 }
@@ -283,11 +305,15 @@ fn routes(desk: Arc<Desk>, web: Site) -> Router {
     let router = Router::new()
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/printers/{name}", get(capabilities))
+        .route("/api/printers/{name}/layout", get(layout))
         .route("/api/discovery", post(discover_printers))
         .route("/api/discovery/{id}/add", post(begin_printer_add))
         .route("/api/printer-add/{id}", get(printer_add_status))
         .route("/api/printer-add/{id}/claim", post(claim_printer_add))
         .route("/api/printer-add/{id}/complete", post(complete_printer_add))
+        .route("/api/purge", post(purge))
+        .route("/api/isolated", get(isolated))
+        .route("/printers/{name}/{job}", post(crate::ipp::handle))
         .route("/api/jobs", get(jobs).post(submit))
         .route("/api/jobs/{id}/{action}", post(job_action))
         .route(
@@ -420,6 +446,13 @@ fn local_browser(address: SocketAddr, headers: &HeaderMap) -> bool {
     })
 }
 
+fn require_local_read(address: SocketAddr, headers: &HeaderMap) -> Api<String> {
+    if !local_browser(address, headers) {
+        return Err(forbidden());
+    }
+    session(headers)
+}
+
 fn require_local_browser(address: SocketAddr, headers: &HeaderMap) -> Api<String> {
     if !headers.contains_key(header::ORIGIN) || !local_browser(address, headers) {
         return Err(forbidden());
@@ -460,12 +493,13 @@ async fn bootstrap(
     let config = desk.store.settings();
     let mut queues = system(printing::list).await?;
     queues.retain(|queue| allowed(&desk, address, &queue.name));
+    let auto_single = config.default.is_none() && queues.len() == 1;
     let configured_default = config
         .default
         .filter(|name| queues.iter().any(|queue| &queue.name == name));
     let default = configured_default
         .clone()
-        .or_else(|| queues.first().map(|queue| queue.name.clone()));
+        .or_else(|| auto_single.then(|| queues[0].name.clone()));
     let local_management = local_browser(address, &headers);
     let shared: Vec<_> = config
         .shared
@@ -473,11 +507,11 @@ async fn bootstrap(
         .filter(|name| queues.iter().any(|queue| &queue.name == name))
         .collect();
     let mut response = Json(
-        json!({"queues":queues,"default":default,"local":address.ip().is_loopback(),
-        "shared":shared, "lan_host":desk.lan_host,
-        "local_management":local_management,
+        json!({"visual_crop":true,"layout_v2":true,"driver_layout":true,"version":env!("CARGO_PKG_VERSION"),"queues":queues,"default":default,"local":address.ip().is_loopback(),
+        "shared":shared, "lan_enabled":desk.lan,"lan_host":if desk.lan{lan_host()}else{None},
+        "local_management":local_management, "recovery":if local_management {desk.store.recovery()} else {None},
         "configured_default":local_management.then_some(configured_default).flatten(),
-        "local_sharing":local_management, "discovery":local_management,
+        "local_sharing":local_management && desk.lan, "discovery":local_management,
         "inline_add":local_management && desk.enrollment.is_some()}),
     )
     .into_response();
@@ -614,20 +648,47 @@ fn lan_host() -> Option<Ipv4Addr> {
     }
 }
 
-async fn calibrate_q5(
+async fn isolated(
     State(desk): State<Arc<Desk>>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
-    use crate::q5_usb::{CALIBRATE_GAP, Printer, QUEUE};
+    require_local_read(address, &headers)?;
+    let (count, bytes) = system(move || desk.store.isolated()).await?;
+    Ok(Json(json!({"count":count,"bytes":bytes})))
+}
+
+async fn purge(
+    State(desk): State<Arc<Desk>>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
     require_local_browser(address, &headers)?;
+    let removed = system(move || desk.store.purge(0)).await?;
+    Ok(Json(json!({"removed":removed})))
+}
+
+#[derive(Deserialize)]
+struct Calibration {
+    printer: String,
+}
+async fn calibrate_q5(
+    State(desk): State<Arc<Desk>>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(request): Json<Calibration>,
+) -> Api<Json<Value>> {
+    use crate::q5_usb::{CALIBRATE_GAP, Printer};
+    require_local_browser(address, &headers)?;
+    let name = request.printer;
+    known_queue(&desk, address, &name).await?;
     let id = system(move || {
         let _exclusive = desk
-            .device
+            .q5_device
             .try_lock()
             .map_err(|_| io::Error::other("设备正在处理作业，请稍后校准。"))?;
         if desk.store.jobs("", true).iter().any(|job| {
-            job.printer == QUEUE
+            job.printer == name
                 && matches!(
                     job.status,
                     Status::Receiving | Status::Queued | Status::Delivering
@@ -635,7 +696,7 @@ async fn calibrate_q5(
         }) {
             return Err(io::Error::other("Q5 有待处理的作业，请等队列空闲再校准。"));
         }
-        let printer = Printer::open()?;
+        let printer = Printer::named(&name)?;
         let binding = printer.binding()?;
         if !binding.can_submit() || binding.jobs != 0 {
             return Err(io::Error::other(
@@ -648,18 +709,111 @@ async fn calibrate_q5(
     Ok(Json(json!({"windows_id": id})))
 }
 
+type Cache<T> = Arc<Mutex<std::collections::HashMap<String, DriverRead<T>>>>;
+enum DriverRead<T> {
+    Pending,
+    Ready(std::time::Instant, Duration, T),
+}
+impl Desk {
+    pub(crate) async fn read_caps(&self, name: String) -> Api<printing::Capabilities> {
+        self.driver_read(self.reads.clone(), name.clone(), move || {
+            printing::capabilities(&name)
+        })
+        .await
+    }
+
+    async fn driver_read<T: Clone + Send + 'static>(
+        &self,
+        reads: Cache<T>,
+        key: String,
+        read: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> Api<T> {
+        let busy = || {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "驱动正在响应，请稍后刷新。".into(),
+            )
+        };
+        let permit = {
+            let mut entries = reads.lock().unwrap();
+            match entries.get(&key) {
+                Some(DriverRead::Pending) => return Err(busy()),
+                Some(DriverRead::Ready(at, ttl, caps)) if at.elapsed() < *ttl => {
+                    return Ok(caps.clone());
+                }
+                _ => {}
+            }
+            let permit = self
+                .drivers
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| busy())?;
+            entries.retain(
+                |_, entry| !matches!(entry,DriverRead::Ready(at,ttl,_) if at.elapsed()>=*ttl),
+            );
+            if entries.len() >= 64 {
+                return Err(busy());
+            }
+            entries.insert(key.clone(), DriverRead::Pending);
+            permit
+        };
+        // Keep the permit and publish late results even if the HTTP caller times out.
+        let task = tokio::task::spawn_blocking(move || {
+            let _guard = permit;
+            let started = std::time::Instant::now();
+            let result = read();
+            let ttl = Duration::from_secs(if started.elapsed().as_secs() >= 5 {
+                30
+            } else {
+                5
+            });
+            let mut entries = reads.lock().unwrap();
+            if let Ok(caps) = &result {
+                entries.insert(
+                    key,
+                    DriverRead::Ready(std::time::Instant::now(), ttl, caps.clone()),
+                );
+            } else {
+                entries.remove(&key);
+            }
+            result
+        });
+        tokio::time::timeout(Duration::from_secs(9), task)
+            .await
+            .map_err(|_| busy())?
+            .map_err(|_| busy())?
+            .map_err(Into::into)
+    }
+}
+
+async fn layout(
+    State(desk): State<Arc<Desk>>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    Path(name): Path<String>,
+    Query(options): Query<Options>,
+) -> Api<Json<printing::Layout>> {
+    known_queue(&desk, address, &name).await?;
+    let key = serde_json::to_string(&(&name, &options)).map_err(|_| bad("纸张设置无效"))?;
+    Ok(Json(
+        desk.driver_read(desk.layouts.clone(), key, move || {
+            printing::layout(&name, &options)
+        })
+        .await?,
+    ))
+}
+
 async fn capabilities(
     State(desk): State<Arc<Desk>>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     Path(name): Path<String>,
 ) -> Api<Json<printing::Capabilities>> {
     known_queue(&desk, address, &name).await?;
-    Ok(Json(system(move || printing::capabilities(&name)).await?))
+    Ok(Json(desk.read_caps(name).await?))
 }
 
 fn view(job: Job) -> Value {
     json!({"id":job.id,"filename":job.filename,"printer":job.printer,"status":job.status,
-        "copies":job.copies,"windows_id":job.windows_id,"created":job.created,"error":job.error})
+        "usage":job.usage,"pages":job.options.pages,"trial":job.options.trial,"nup":job.options.nup,"copies":job.copies,"windows_id":job.windows_id,"created":job.created,"error":job.error})
 }
 
 async fn jobs(
@@ -672,7 +826,18 @@ async fn jobs(
         desk.store
             .jobs(&who, local_browser(address, &headers))
             .into_iter()
-            .map(view)
+            .map(|job| {
+                let exists = desk
+                    .store
+                    .document(&job.id)
+                    .metadata()
+                    .is_ok_and(|m| m.len() > 0);
+                let receipt = (job.owner == who).then(|| job.request_id.clone());
+                let mut v = view(job);
+                v["request_id"] = json!(receipt);
+                v["retained"] = json!(exists);
+                v
+            })
             .collect(),
     ))
 }
@@ -765,9 +930,11 @@ async fn submit(
         printer: settings.printer,
         options: settings.options,
         copies: settings.copies,
+        usage: None,
         status: Status::Queued,
         windows_id: None,
         created: store::now(),
+        expires: None,
         error: None,
     };
     let work = Arc::clone(&desk);
@@ -825,8 +992,10 @@ async fn job_action(
                     request_id,
                     status: Status::Queued,
                     created: store::now(),
+                    expires: None,
                     windows_id: None,
                     error: None,
+                    usage: None,
                     ..job
                 };
                 desk.store.add(next, &bytes)
@@ -873,10 +1042,7 @@ async fn settings(
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Api<Json<Settings>> {
-    if !local_browser(address, &headers) {
-        return Err(forbidden());
-    }
-    session(&headers)?;
+    require_local_read(address, &headers)?;
     Ok(Json(desk.store.settings()))
 }
 
@@ -952,11 +1118,14 @@ mod tests {
         let lan = "192.168.1.23:56000".parse().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8631"));
-        headers.insert("x-print-hub", HeaderValue::from_static("1"));
         headers.insert(
             header::COOKIE,
             HeaderValue::from_static("print_hub=0123456789abcdef0123456789abcdef"),
         );
+        assert!(require_local_read(localhost, &headers).is_ok());
+        assert!(require_local_read(lan, &headers).is_err());
+        assert!(require_local_browser(localhost, &headers).is_err());
+        headers.insert("x-print-hub", HeaderValue::from_static("1"));
         assert!(local_browser(localhost, &headers));
         assert!(require_local_browser(localhost, &headers).is_err());
 

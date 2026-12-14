@@ -1,10 +1,20 @@
+import {display,mountTheme} from './preferences.js';
+import {checkFiles, inspectPage, sizeText, edgeText} from './preflight.js';
+import {estimate, changeNotice, presetIssue} from './planning.js';
+import { identify } from './batch.js';
+import { mountPreviewTools, drawRulers, cropContent } from './preview-tools.js';
+import { matchingForm, sheetPages, trimPage, thumbnail } from './layout.js';
+import { pageNumbers } from './print-state.js';
 import { mountMaintenance } from './maintenance.js';
 import { mountProduct } from './product.js';
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 
+mountTheme();
 const paths = {
+  expand: '<path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/>',
+  shrink: '<path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5"/>',
   printer: '<path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7" rx="1"/>',
   file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8m-8 4h5"/>',
   sliders: '<path d="M5 3v5m0 4v9m7-18v10m0 4v4m7-18v4m0 4v10M2 8h6m1 9h6m1-10h6"/>',
@@ -74,6 +84,8 @@ const directions = $$('[data-direction]');
 let orientation = 'portrait';
 let activePage = 1;
 let openedFile;
+let batch = [];
+let batchBusy = false;
 let preview;
 let fileChange = 0;
 let drawing = 0;
@@ -81,10 +93,146 @@ let loading = false;
 let displayedSource;
 let displayedPage;
 let profile = 'office';
+let paperWarning='', historyPositions=[], lastPosition, moving=false;
+const viewOnly=()=>window.matchMedia('(max-width:960px),(pointer:coarse)').matches;
+let detectedProfile='office', pendingResume;
+const currentItem=()=>batch.find(item=>item.file===openedFile);
+function syncProfile(){
+  const selected=installedPapers.find(p=>p.id===controls.media.value);
+  const officeSize=selected&&Math.min(selected.width,selected.height)>=145&&Math.max(selected.width,selected.height)>=200;
+  const picker=$('#print-profile');
+  picker.disabled=selected?.id==='custom';
+  const next=picker.disabled?'label':picker.value!=='auto'?picker.value:officeSize?'office':detectedProfile;
+  $('#impose-label').hidden=next==='label';
+  if(installedPapers.length&&profile!==next)setProfile(next);
+}
 let installedPapers = [];
 let product;
 let canPrint = false;
 let manualGap = false;
+let layoutKey;
+let driverArea;
+let areaPending = false;
+let riskRevision=0;
+const isPDF=file=>file?.type==='application/pdf'||/\.pdf$/i.test(file?.name??'');
+function geometry(){
+  return {rotation:profile==='label'?Number(controls.rotation.value):0,nup:perSide(),scaling:controls.scaling.value,
+    offset_x:offset('x'),offset_y:offset('y'),auto_rotate:$('#auto-rotate').checked,trim:$('#trim').checked};
+}
+function processed(content,crop,trim){
+  if(crop)content=cropContent(content,crop);
+  return trim?trimPage(content):content;
+}
+async function openForCheck(file){
+  const pdf=isPDF(file);
+  const doc=file===openedFile?preview:pdf?await (await import('./documents.js')).openPdf(file):await openImage(file);
+  return {pages:doc.pages,pdf,dispose:doc===preview?()=>{}:()=>doc.dispose(),
+    async dimensions(n,crop,trim){
+      if(pdf&&!trim){
+        const size=await doc.size(n);
+        return crop?{width:size.width*crop[2],height:size.height*crop[3]}:size;
+      }
+      return processed(await doc.page(n),crop,trim);
+    }};
+}
+async function preflight(files,options){
+  const paper={...currentPaper(),...driverArea};
+  const progress=$('#checking');
+  let canceled=false, result;
+  const show=setTimeout(()=>{if(!canceled)progress.showModal();},600);
+  progress.onsubmit=progress.oncancel=()=>{canceled=true;};
+  try{
+    result=await checkFiles(files,paper,options,openForCheck,(n,i,total)=>{
+      if(canceled)throw Error('取消检查');
+      $('#check-progress').textContent='正在检查文件 '+(i+1)+' / '+total+' · 第 '+n+' 页';
+    });
+  }catch(error){
+    if(canceled)return false;
+    throw Error('无法检查打印页面，请核对文件后重试。'+error.message);
+  }finally{
+    clearTimeout(show);
+    progress.onsubmit=progress.oncancel=null;
+    progress.close();
+  }
+  if(canceled)return false;
+  const {issues,clipped}=result;
+  if(!issues.length)return true;
+  const modal=$('#preflight');
+  $('#check-title').textContent=clipped?'内容可能被裁切':'原稿与纸张尺寸不同';
+  $('#check-issues').textContent='所选纸张 '+sizeText(paper)+' · '+issues.length+' 页需核对\n\n'+issues.slice(0,20).join('\n')+(issues.length>20?'\n其余 '+(issues.length-20)+' 页未列出':'');
+  $('#check-advice').textContent=clipped?'适应并居中会归零偏移，返回预览后可再次提交。':'请确认缩放符合预期，或返回修改纸张和方向。';
+  $('#check-fit').hidden=!clipped;
+  modal.returnValue='cancel';
+  const answer=await new Promise(resolve=>{modal.onclose=()=>resolve(modal.returnValue);modal.showModal();});
+  if(answer==='fit'){center(true);$('[data-print-view="preview"]').click();}
+  return answer==='proceed';
+}
+async function updateRisk(paper){
+  const token=++riskRevision;
+  const note=$('#risk-note');
+  if(!preview||areaPending||!canPrint||product?.sending){note.hidden=true;return;}
+  const group=sides()?.find(g=>g.includes(activePage))||[activePage];
+  const options=geometry();
+  try {
+    let mismatch=false,edges=[0,0,0,0];
+    for(const [slot,n] of group.entries()){
+      const content=await preview.page(n);
+      if(token!==riskRevision)return;
+      const check=inspectPage(processed(content,currentItem()?.crop,options.trim),paper,options,slot,isPDF(openedFile));
+      mismatch ||= check.mismatch;
+      edges=edges.map((v,i)=>Math.max(v,check.edges[i]));
+    }
+    const spill=edges.some(Boolean);
+    note.hidden=!spill&&!mismatch;
+    $('#adjust-risk').hidden=!spill;
+    $('#risk-note span').textContent=spill?'可能裁切 · '+edgeText(edges):'原稿与纸张尺寸不同，请核对缩放';
+  }catch{
+    if(token!==riskRevision)return;
+    note.hidden=false;$('#adjust-risk').hidden=true;$('#risk-note span').textContent='此页无法预览，请核对文件';
+  }
+}
+$('#adjust-risk').onclick=()=>center(true);
+let layoutRevision = 0;
+
+function updateArea(paper) {
+  const name = controls.device.value;
+  const query = new URLSearchParams();
+  if (/^\d+$/.test(paper.id)) query.set('paper', paper.id);
+  if (!paper.label) query.set('landscape', orientation === 'landscape');
+  for (const field of ['color', 'duplex']) {
+    const value = $('#' + field).value;
+    if (value) query.set(field, value);
+  }
+  if (paper.custom) {
+    query.set('width', paper.width);
+    query.set('height', paper.height);
+  }
+  const key = product?.driverLayout && canPrint && !(paper.custom && manualGap)
+    ? JSON.stringify([name, query.toString()]) : null;
+  if (layoutKey === key) return;
+  layoutKey = key;
+  const revision = ++layoutRevision;
+  driverArea = undefined;
+  areaPending = Boolean(key);
+  if (!key) return;
+  product.layout(name, query).then(area => {
+    if (revision !== layoutRevision) return;
+    driverArea = area;
+    if ($('#submit-state').textContent === '纸张设置不可用') $('#submit-state').textContent = '可以打印';
+    areaPending = false;
+    refresh();
+  }).catch(error => {
+    if (revision !== layoutRevision) return;
+    showMessageForArea(error.message);
+  });
+}
+
+function showMessageForArea(message) {
+  areaPending = true;
+  $('#submit-state').textContent = '纸张设置不可用';
+  showPreviewMessage(message);
+  layoutKey = undefined;
+}
 
 const clamp = (value, min, max, fallback) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 const copies = () => Math.round(clamp(controls.copies.valueAsNumber, 1, 99, 1));
@@ -129,6 +277,10 @@ function setProfile(kind) {
 }
 
 function resetSettings() {
+  $('#keep-layout').checked=false;
+  $('#print-profile').value='auto';
+  $('#nup').value='1';
+  $('#auto-rotate').checked=$('#trim').checked=false;
   controls.media.selectedIndex = 0;
   controls.width.value = '100';
   controls.height.value = '30';
@@ -150,8 +302,43 @@ function setDirection(direction) {
   refresh();
 }
 
+function perSide(){return profile==='label'?1:Number($('#nup').value);}
+function sides() {
+  if (!preview) return null;
+  try {return sheetPages(batch.find(i=>i.file===openedFile),perSide());} catch {return null;}
+}
+function plan(){
+  const printer=controls.device.value;
+  const duplex=$('#duplex-field').hidden ? false : $('#duplex').value===''?null:$('#duplex').value==='true';
+  try{
+    const {pages,sides,low,high,skipped}=estimate(batch,copies(),perSide(),duplex,
+      item=>product?.status(item.file)==='已接收'&&product.original(item.file)===printer);
+    if(skipped===batch.length&&skipped)return '已接收 '+skipped+' 个 · 请核对';
+    const sheets=low===high?low:low+'–'+high;
+    return pages+' 页 · '+sides+' 面 · 约 '+sheets+' 张'+(skipped?' · 跳过 '+skipped+' 个':'');
+  }catch{return '请检查页码';}
+}
+function syncWarning(){
+  $('#paper-notice').hidden=!paperWarning;
+  $('#paper-notice span').textContent=paperWarning;
+  if(paperWarning)$('#submit-state').textContent='请核对纸张';
+  else if(canPrint&&$('#submit-state').textContent==='请核对纸张')$('#submit-state').textContent='可以打印';
+}
 function refresh() {
+  syncWarning();
+  syncProfile();
+  $('#settings-form').inert=Boolean(product?.sending);
+  $('#reset-settings').disabled=$('#templates').disabled=Boolean(product?.sending);
+  const groups=sides();
+  if(groups?.length&&!groups.some(group=>group.includes(activePage)))activePage=groups[0][0];
+  $('#current-only').textContent=perSide()>1?'仅当前面':'仅当前页';
+  const side=Math.max(0,groups?.findIndex(group=>group.includes(activePage))??0);
+  controls.scaling.disabled=perSide()>1;
+  if(perSide()>1) controls.scaling.value='fit';
   const paper = currentPaper();
+  updateArea(paper);
+  if (driverArea) Object.assign(paper, driverArea);
+  void updateRisk(paper);
   const measurement = millimeters.format(paper.width) + ' × ' + millimeters.format(paper.height) + ' mm';
   const angle = paper.label ? Number(controls.rotation.value) : 0;
   const gap = labelGap(paper);
@@ -160,30 +347,72 @@ function refresh() {
   $('#stage-format').textContent = paper.label ? '标签 · ' + angle + '°' : paper.name + (orientation === 'portrait' ? ' · 纵向' : ' · 横向');
   $('#stage-size').textContent = measurement + (gap === null ? '' : ' · 间隙 ' + gap + ' mm');
   $('#sample-label-size').textContent = measurement;
-  $('#settings-summary').textContent = (paper.label ? measurement : paper.name)
-    + (preview ? ' · ' + preview.pages + ' 页' : '') + ' · ' + copies() + ' 份';
+  const summary=batch.length?plan():measurement+' · '+copies()+' 份';
+  const sideMode=$('#duplex-field').hidden?'':$('#duplex').value===''?'单双面随驱动':$('#duplex').selectedOptions[0].textContent;
+  $('#parameter-summary').textContent=[measurement,paper.label?angle+'°':orientation==='portrait'?'纵向':'横向',gap===null?'':'间隙 '+gap+' mm',controls.scaling.selectedOptions[0]?.textContent,perSide()>1?'每面 '+perSide()+' 页':'',sideMode].filter(Boolean).join(' · ');
+  $('#summary-printer').textContent=controls.device.value?display(controls.device.value)+' · '+measurement:'';
+  $('#settings-summary').textContent=summary;
+  $('#settings-summary').title=(controls.device.value||'请选择打印机')+' · '+measurement+' · '+summary+
+    (!$('#duplex-field').hidden&&!$('#duplex').value?' · 单双面取决于驱动默认值':'');
+  $('#batch-info').textContent=(controls.device.value||'请选择打印机')+' · '+summary+
+    (!$('#duplex-field').hidden&&!$('#duplex').value?'（单双面按驱动默认）':'');
+  $('#copies-label').textContent=batch.some(item=>item.copies!=null)?'默认份数（另有单设）':'份数';
+  $('#preview-actions').hidden=!openedFile;
+  $('#filmstrip').inert=Boolean(product?.sending);
+  renderStrip();
+  $('#preview-actions').inert=Boolean(product?.sending);
+  $('#undo-position').disabled=!historyPositions.length;
+  $('#quick-presets').inert=Boolean(product?.sending)||!!paperWarning;
+  $('#open-presets').disabled=!controls.device.value||!installedPapers.length||Boolean(product?.sending);
+  $('#save-position').disabled=!installedPapers.length||!!paperWarning;
+  if(!preview)$('#clip-warning').hidden=true;
+
   $('#feed-indicator').hidden = !paper.label;
-  $('#preview-kind').textContent = openedFile ? '文件预览' : '示例文档';
-  $('#page-count').textContent = activePage + ' / ' + (preview?.pages ?? 1);
-  controls.previous.disabled = !preview || activePage <= 1 || loading;
-  controls.next.disabled = !preview || activePage >= preview.pages || loading;
+  $('#pick-file').disabled = controls.remove.disabled = Boolean(product?.sending);
+  $('#pages-button').disabled = Boolean(product?.sending);
+  $('#templates').hidden = !paper.label || !installedPapers.some(p=>p.id==='custom');
+  $('#pages-button').hidden = !openedFile;
+  $('#edit-media').hidden=!openedFile;
+  $('#camera').disabled=$('#edit-media').disabled=Boolean(product?.sending)||loading;
+  $('#edit-media').textContent=openedFile?.type==='application/pdf'||/\.pdf$/i.test(openedFile?.name??'')?'裁剪':'裁剪纠偏';
+  $('#pages-button').textContent = batch.length > 1 ? batch.length + ' 个文件' : batch[0]?.range ? '已选页码' : '打印范围';
+  $('#retry-selected').disabled=!!paperWarning||!canPrint||areaPending;
+  $('#trial').disabled = !!paperWarning || !canPrint || areaPending || !openedFile || Boolean(product?.sending);
+  $('#preview-kind').hidden=Boolean(openedFile);
+  $('#preview-kind').textContent='示例文档';
+  $('#page-count').textContent = !groups?'1 / 1':perSide()>1?(side+1)+' / '+groups.length+' 面':
+    currentItem()?.range?'原第 '+activePage+' 页 · 已选 '+groups.length+' 页':activePage+' / '+groups.length;
+  controls.previous.disabled = !preview || (groups?side===0:activePage <= 1) || loading;
+  controls.next.disabled = !preview || (groups?side>=groups.length-1:activePage >= preview.pages) || loading;
   controls.remove.hidden = !openedFile && !loading;
   $('#pick-file').textContent = openedFile || loading ? '更换文件' : '选择文件';
-  $('#filename').textContent = openedFile?.name ?? '将文件拖到这里';
-  $('#file-meta').textContent = openedFile ? describeFile(openedFile) : 'PDF、PNG 或 JPEG · 支持粘贴图片';
+  $('#filename').textContent = openedFile?.name ?? (viewOnly()?'选择文档或图片':'拖入一个或多个文件');
+  if (!product?.sending){
+    const prior=batch.filter(item=>product?.status(item.file));
+    const conflict=prior.length&&(prior.length!==batch.length||prior.every(i=>product.status(i.file)==='已接收')||prior.some(i=>product.original(i.file)!==controls.device.value));
+    $('#send-label').textContent=conflict?'核对原批次':prior.length?'继续未提交的文件':batch.length>1?'提交 '+batch.length+' 个文件':'提交打印';
+  }
+  $('#file-meta').textContent = openedFile ? describeFile(openedFile) : viewOnly()?'PDF、PNG、JPEG':'PDF、PNG 或 JPEG · 支持粘贴图片';
   $('#copy-minus').disabled = copies() <= 1;
   $('#copy-plus').disabled = copies() >= 99;
-  $('#send-print').disabled = !openedFile || !preview || loading || !canPrint || Boolean(product?.sending);
+  $('#send-print').disabled = !!paperWarning || batchBusy || !openedFile || !preview || loading || areaPending || !canPrint || Boolean(product?.sending);
+  $('#choose-printer').hidden=!!controls.device.value||controls.device.disabled;
+  $('#send-print').hidden=!$('#choose-printer').hidden;
+  $('#device-select').title=controls.device.selectedOptions[0]?.textContent||'';
+  controls.media.title=controls.media.selectedOptions[0]?.textContent||'';
   if (sheetViewport.clientWidth > 32 && sheetViewport.clientHeight > 32) updateSheet(paper, angle, gap);
 }
 
 function updateSheet(paper, angle, gap) {
-  const ratio = Math.min((sheetViewport.clientWidth - 32) / paper.width,
-    (sheetViewport.clientHeight - 32) / (paper.height + (gap ?? 0))) * Number(controls.zoom.value);
+  const inset=sheetViewport.clientHeight<135?10:32;
+  sheetViewport.toggleAttribute('data-small',inset===10);
+  const ratio = Math.min((sheetViewport.clientWidth - inset) / paper.width,
+    (sheetViewport.clientHeight - inset) / (paper.height + (gap ?? 0))) * Number(controls.zoom.value);
   const width = Math.max(1, Math.floor(paper.width * ratio));
   const height = Math.max(1, Math.floor(paper.height * ratio));
   const x = offset('x');
   const y = offset('y');
+  drawRulers(paper,width,height);
   sheet.style.setProperty('--paper-width', width + 'px');
   sheet.style.setProperty('--paper-height', height + 'px');
   sheet.style.setProperty('--gap-height', (gap ?? 0) * ratio + 'px');
@@ -193,7 +422,10 @@ function updateSheet(paper, angle, gap) {
   $('#sheet-gap').hidden = !(gap > 0);
   $('#sample-office').hidden = Boolean(preview) || paper.label;
   $('#sample-label').hidden = Boolean(preview) || !paper.label;
-  if (loading) {
+  if (areaPending && preview) {
+    drawing++;
+    showPreviewMessage('正在读取可打印区域…');
+  } else if (loading) {
     drawing++;
     showPreviewMessage('正在读取文件…');
   } else if (preview) {
@@ -218,27 +450,45 @@ async function drawPage(source, page, paper, angle, width, height, x, y) {
   const ticket = ++drawing;
   if (displayedSource !== source || displayedPage !== page) canvas.hidden = true;
   try {
-    const content = await source.page(page);
-    if (ticket !== drawing) return;
-    const density = Math.min(window.devicePixelRatio || 1, 3, 4096 / Math.max(width, height));
-    canvas.width = Math.round(width * density);
-    canvas.height = Math.round(height * density);
-    const context = canvas.getContext('2d');
-    const sideways = angle % 180 !== 0;
-    const horizontal = canvas.width / (sideways ? content.height : content.width);
-    const vertical = canvas.height / (sideways ? content.width : content.height);
-    const scaling = controls.scaling.value;
-    const scale = scaling === 'actual' ? canvas.width / paper.width
-      : scaling === 'fill' ? Math.max(horizontal, vertical)
-      : Math.min(horizontal, vertical);
-    const imageWidth = content.width * scale;
-    const imageHeight = content.height * scale;
-    context.translate(
-      canvas.width / 2 + x * canvas.width / paper.width,
-      canvas.height / 2 + y * canvas.height / paper.height,
-    );
-    context.rotate(angle * Math.PI / 180);
-    context.drawImage(content.bitmap, -imageWidth / 2, -imageHeight / 2, imageWidth, imageHeight);
+    const groups=sides();
+    const group=groups?.find(g=>g.includes(page))??groups?.[0]??[page];
+    const density=Math.min(window.devicePixelRatio||1,3,4096/Math.max(width,height));
+    const frame=document.createElement('canvas');
+    frame.width=Math.max(1,Math.round(width*density));
+    frame.height=Math.max(1,Math.round(height*density));
+    const ctx=frame.getContext('2d');
+    ctx.scale(frame.width/paper.width,frame.height/paper.height);
+    const edges=[0,0,0,0];
+    for (const [slot,num] of group.entries()) {
+      let content=await source.page(num);
+      if(ticket!==drawing) return;
+      const options=geometry();
+      content=processed(content,currentItem()?.crop,options.trim);
+      const {rotation,box,edges:spill}=inspectPage(content,paper,options,slot,isPDF(openedFile));
+      spill.forEach((mm,i)=>{edges[i]=Math.max(edges[i],mm);});
+      ctx.save();ctx.beginPath();
+      ctx.rect(paper.left??0,paper.top??0,paper.printable_width??paper.width,paper.printable_height??paper.height);
+      ctx.clip();
+      ctx.translate(box.cx,box.cy);ctx.rotate(rotation*Math.PI/180);
+      ctx.scale(box.scale,box.scale);
+      ctx.drawImage(content.bitmap,-content.width/2,-content.height/2,content.width,content.height);
+      ctx.restore();
+    }
+    const cropped=edges.some(Boolean);
+    $('#clip-warning').hidden=!cropped;
+    $('#clip-warning span').textContent='超出 '+edges.map((v,i)=>v?['左','上','右','下'][i]+v:'').filter(Boolean).join('、')+' mm';
+    if(cropped){
+      ctx.fillStyle='#0071e3';
+      const x=paper.left??0, y=paper.top??0, w=paper.printable_width??paper.width,h=paper.printable_height??paper.height;
+      const line=2*paper.width/width;
+      if(edges[0])ctx.fillRect(x,y,line,h);
+      if(edges[1])ctx.fillRect(x,y,w,line);
+      if(edges[2])ctx.fillRect(x+w-line,y,line,h);
+      if(edges[3])ctx.fillRect(x,y+h-line,w,line);
+    }
+    canvas.width=frame.width;canvas.height=frame.height;
+    canvas.getContext('2d').drawImage(frame,0,0);
+
     displayedSource = source;
     displayedPage = page;
     canvas.hidden = false;
@@ -270,18 +520,70 @@ function showFileError(message) {
   fileError.hidden = !message;
 }
 
-async function selectFile(file) {
-  if (!file) return;
+function resumeSettings(){
+  if(!pendingResume||!installedPapers.length||controls.device.value!==pendingResume.printer)return;
+  const row=pendingResume;
+  pendingResume=undefined;
+  if(row.ui){
+    const issue=presetIssue(row.ui,installedPapers,!$('#color-field').hidden,!$('#duplex-field').hidden);
+    if(issue)paperWarning=issue;
+    else {paperWarning='';restore(row.ui);}
+  }
+  $('#nup').value=String(row.options.nup||1);
+  $('#trim').checked=!!row.options.trim;
+  $('#auto-rotate').checked=!!row.options.auto_rotate;
+  controls.copies.value=row.copies;
+}
+async function selectFiles(files) {
+  const list = Array.from(files);
+  if (!list.length || product.sending) return;
+  if (list.length===1) return selectFile(list[0]);
+  clearFile();
+  const ticket = fileChange;
+  if (list.length > 20) return showFileError('每批最多选择 20 个文件。');
+  batchBusy = loading = true;
+  refresh();
+  const entries = [];
+  try {
+    for (const file of list) {
+      if (!file.size || file.size > 48 * 1024 * 1024) throw Error(file.name + ' 为空或超过 48 MB。');
+      const pdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      if (!pdf && !/\.(png|jpg|jpeg)$/i.test(file.name) && !['image/png','image/jpeg'].includes(file.type)) throw Error('请选择 PDF、PNG 或 JPEG 文件。');
+      const doc = pdf ? await (await import('./documents.js')).openPdf(file) : await openImage(file);
+      const pages = doc.pages;
+      let thumb;
+      try { thumb=thumbnail(await doc.page(1,120)); } finally {await doc.dispose();}
+      if (ticket !== fileChange) return;
+      if (pages > 200) throw Error('PDF 最多支持 200 页。');
+      await identify(file);
+      if(ticket!==fileChange)return;
+      entries.push({file, pages, thumb, range:''});
+    }
+    batchBusy = false;
+    const resumed=product.restore(entries);
+    await selectFile(entries[0].file, entries,resumed);
+  } catch (error) {
+    if (ticket !== fileChange) return;
+    clearFile();
+    showFileError('无法载入所选文件。' + error.message);
+  }
+}
+
+async function selectFile(file, entries,resumed) {
+  if (!file || product?.sending) return;
+  clearFile(Boolean(entries));
+  const ticket = fileChange;
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
   const isImage = ['image/png', 'image/jpeg'].includes(file.type) || /\.(png|jpe?g)$/i.test(file.name);
   if (!isPdf && !isImage) return showFileError('请选择 PDF、PNG 或 JPEG 文件。');
   if (!file.size || file.size > 48 * 1024 * 1024) return showFileError('请选择小于或等于 48 MB 的非空文件。');
-  const ticket = ++fileChange;
   showFileError('');
   loading = true;
   refresh();
   try {
     let next;
+    await identify(file);
+    if(ticket!==fileChange)return;
     if (isPdf) {
       const { openPdf } = await import('./documents.js');
       next = await openPdf(file);
@@ -292,23 +594,32 @@ async function selectFile(file) {
       void Promise.resolve(next.dispose()).catch(() => {});
       return;
     }
-    const previous = preview;
+    if (next.pages > 200) {
+      void Promise.resolve(next.dispose()).catch(() => {});
+      showFileError('PDF 最多支持 200 页，请拆分后打印。');
+      return;
+    }
     const readPage = next.page;
-    let cachedNumber;
-    let cachedPage;
+    const cache=new Map();
     preview = {
       ...next,
       page(number) {
-        if (number !== cachedNumber) {
-          cachedNumber = number;
-          cachedPage = readPage(number);
+        if(!cache.has(number)){
+          if(cache.size>=4)cache.delete(cache.keys().next().value);
+          cache.set(number,readPage(number));
         }
-        return cachedPage;
+        return cache.get(number);
       },
     };
+    batch = entries ?? [{file,pages:next.pages,range:''}];
     openedFile = file;
-    activePage = 1;
-    void Promise.resolve(previous?.dispose()).catch(() => {});
+    if(!entries)resumed=product.restore(batch);
+    activePage=pageNumbers(currentItem().range,next.pages)[0]??1;
+    if(resumed){
+      pendingResume=resumed;
+      resumeSettings();
+      showFileError(pendingResume?'原批次使用「'+pendingResume.printer+'」，请核对打印机和参数。':'已恢复未完成批次，请核对页码和排版。');
+    }
   } catch {
     if (ticket === fileChange) showFileError('文件无法打开。请确认文件有效，且 PDF 未使用密码保护。');
   } finally {
@@ -360,6 +671,7 @@ function previewA4Test(paper) {
   ink.font = '16px system-ui, sans-serif';
   ink.fillText('核对边框是否完整、线条是否断开、灰阶能否区分。', 76, bottom - 28);
 
+  clearFile();
   const revision = fileChange;
   test.toBlob((blob) => {
     if (revision !== fileChange) return;
@@ -370,11 +682,27 @@ function previewA4Test(paper) {
 
 $('#pick-file').addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
-  void selectFile(fileInput.files[0]);
+  void selectFiles(fileInput.files);
   fileInput.value = '';
 });
-controls.remove.addEventListener('click', () => {
+function clearFile(preserve=false) {
+  if(!preserve&&openedFile){
+    controls.copies.value='1';
+    if(!$('#keep-layout').checked){
+      $('#nup').value='1';
+      $('#trim').checked=$('#auto-rotate').checked=false;
+    }
+    const preferred=readLocal(storageKey(),{});
+    controls.x.value=preferred.x||'0';controls.y.value=preferred.y||'0';
+    historyPositions=[];lastPosition=null;
+    setMoveMode(!viewOnly());
+    controls.zoom.value='1';
+    sheetViewport.removeAttribute('data-zoomed');sheetViewport.scrollTo(0,0);
+  }
   fileChange++;
+  pendingResume=undefined;
+  batch = [];
+  batchBusy = false;
   void Promise.resolve(preview?.dispose()).catch(() => {});
   preview = undefined;
   openedFile = undefined;
@@ -382,6 +710,10 @@ controls.remove.addEventListener('click', () => {
   activePage = 1;
   showFileError('');
   refresh();
+  displayedSource = undefined;
+}
+controls.remove.addEventListener('click', () => {
+  clearFile();
   $('#pick-file').focus();
 });
 dropZone.addEventListener('dragover', (event) => {
@@ -396,45 +728,115 @@ dropZone.addEventListener('dragleave', (event) => {
 dropZone.addEventListener('drop', (event) => {
   event.preventDefault();
   delete dropZone.dataset.dragging;
-  void selectFile(event.dataTransfer.files[0]);
+  void selectFiles(event.dataTransfer.files);
 });
 document.addEventListener('paste', (event) => {
-  if ($('#print-title').closest('[hidden]')) return;
+  if ($('#print-title').closest('[hidden]') || document.querySelector('dialog[open]') || product?.sending || event.target.closest?.('input,textarea,select,[contenteditable]')) return;
   const photo = [...event.clipboardData.files].find((file) => ['image/png', 'image/jpeg'].includes(file.type));
   if (photo) {
     event.preventDefault();
     void selectFile(photo);
   }
 });
+controls.media.addEventListener('change',()=>{paperWarning='';refresh();});
+$('#accept-paper').onclick=()=>{paperWarning='';refresh();remember();};
 controls.device.addEventListener('change', () => chooseDevice(controls.device.value));
 for (const name of ['media', 'width', 'height', 'rotation', 'scaling', 'copies', 'gap', 'x', 'y']) {
   controls[name].addEventListener('input', refresh);
 }
+for (const field of ['#color', '#duplex']) $(field).addEventListener('change', refresh);
 controls.zoom.addEventListener('input', () => {
   const zoomed = Number(controls.zoom.value) > 1;
   sheetViewport.toggleAttribute('data-zoomed', zoomed);
   if (!zoomed) sheetViewport.scrollTo(0, 0);
   refresh();
 });
+$('#choose-printer').onclick=()=>{
+  $('[data-print-view="settings"]').click();
+  controls.device.focus();
+  try{controls.device.showPicker?.();}catch{}
+};
+const fullscreen=document.createElement('dialog');
+fullscreen.id='fullscreen-preview';
+fullscreen.setAttribute('aria-label','全屏预览');
+document.body.append(fullscreen);
+const panel=$('#preview-stage'),expand=$('#expand');
+const placeholder=document.createComment('preview');
+function expandIcon(open){
+  setIcon(expand,open?'shrink':'expand');
+  expand.title=open?'退出全屏':'全屏预览';
+  expand.setAttribute('aria-label',expand.title);
+}
+expand.onclick=()=>{
+  if(fullscreen.open){fullscreen.close();return;}
+  panel.before(placeholder);
+  fullscreen.append(panel);expandIcon(true);
+  fullscreen.showModal();expand.focus();
+};
+fullscreen.onclose=()=>{
+  placeholder.replaceWith(panel);expandIcon(false);
+  expand.focus({preventScroll:true});
+};
+window.addEventListener('hashchange',()=>fullscreen.close());
 const printViewButtons = $$('[data-print-view]');
 for (const button of printViewButtons) button.addEventListener('click', () => {
   printGrid.dataset.printPane = button.dataset.printView;
   for (const choice of printViewButtons) choice.setAttribute('aria-pressed', String(choice === button));
   refresh();
 });
-for (const axis of ['x', 'y']) controls[axis].addEventListener('change', () => {
-  controls[axis].value = offset(axis);
-  refresh();
-});
+function position(){
+  return {x:offset('x'),y:offset('y'),scale:controls.scaling.value};
+}
+function checkpoint(before){
+  if(!before||JSON.stringify(before)===JSON.stringify(position()))return;
+  historyPositions.push(before);
+  if(historyPositions.length>20)historyPositions.shift();
+  $('#undo-position').disabled=false;
+}
+function center(fit=false){
+  const old=position();
+  controls.x.value=controls.y.value='0';
+  if(fit)controls.scaling.value='fit';
+  checkpoint(old);refresh();
+}
+function setMoveMode(value){
+  moving=value;
+  $('#pan-view').setAttribute('aria-pressed',String(!moving));
+  $('#move-print').setAttribute('aria-pressed',String(moving));
+  canvas.toggleAttribute('data-moving',moving);
+}
+setMoveMode(!viewOnly());
+window.matchMedia('(max-width:960px),(pointer:coarse)').addEventListener('change',()=>setMoveMode(!viewOnly()));
+$('#pan-view').onclick=()=>setMoveMode(false);
+$('#move-print').onclick=()=>setMoveMode(true);
+$('#undo-position').onclick=()=>{
+  const old=historyPositions.pop();
+  if(!old)return;
+  controls.x.value=old.x;controls.y.value=old.y;controls.scaling.value=old.scale;refresh();
+};
+$('#save-position').onclick=()=>{
+  if(!installedPapers.length||!controls.device.value)return;
+  const key=storageKey();
+  const updated={...readLocal(key,snapshot()),x:String(offset('x')),y:String(offset('y'))};
+  if(writeLocal(key,updated)){
+    $('#feedback').textContent='已保存「'+controls.device.value+'」的默认位置';
+    clearTimeout(feedbackTimer);
+    feedbackTimer=setTimeout(()=>$('#feedback').textContent='',2600);
+  }
+};
+for(const axis of ['x','y']){
+  controls[axis].onfocus=()=>{lastPosition=position();};
+  controls[axis].onchange=()=>{
+    controls[axis].value=offset(axis);checkpoint(lastPosition);lastPosition=position();refresh();
+  };
+}
 for (const button of $$('[data-nudge]')) button.addEventListener('click', () => {
-  const axis = button.dataset.nudge;
+  const old=position(),axis = button.dataset.nudge;
   controls[axis].value = clamp(offset(axis) + Number(button.dataset.delta), -50, 50, 0).toFixed(1);
-  refresh();
+  checkpoint(old);refresh();
 });
-$('#reset-position').addEventListener('click', () => {
-  controls.x.value = controls.y.value = '0';
-  refresh();
-});
+$('#reset-position').onclick=$('#center-print').onclick=()=>center();
+$('#fix-clip').onclick=()=>center(true);
 for (const field of [controls.width, controls.height]) field.addEventListener('change', () => {
   field.value = field === controls.width ? currentPaper().width : currentPaper().height;
   refresh();
@@ -443,17 +845,47 @@ controls.copies.addEventListener('change', () => { controls.copies.value = copie
 for (const button of directions) button.addEventListener('click', () => setDirection(button.dataset.direction));
 $('#copy-minus').addEventListener('click', () => { controls.copies.value = copies() - 1; refresh(); });
 $('#copy-plus').addEventListener('click', () => { controls.copies.value = copies() + 1; refresh(); });
-controls.previous.addEventListener('click', () => { activePage--; refresh(); });
-controls.next.addEventListener('click', () => { activePage++; refresh(); });
-$('#reset-settings').addEventListener('click', resetSettings);
-$('#settings-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  if ($('#send-print').disabled) return;
+function stepPreview(delta){
+  const groups=sides();
+  if(groups) {
+    const pos=Math.max(0,groups.findIndex(g=>g.includes(activePage)));
+    activePage=groups[pos+delta]?.[0]??activePage;
+  } else activePage+=delta;
+  refresh();
+}
+controls.previous.onclick=()=>stepPreview(-1);
+controls.next.onclick=()=>stepPreview(1);
+$('#reset-settings').addEventListener('click', () => {
+  historyPositions=[];
+  for(const item of batch)item.copies=undefined;
+  resetSettings();remember();
+});
+$('#settings-form').addEventListener('submit', event => {event.preventDefault(); sendBatch(false);});
+function sendBatch(trial,only=false) {
+  if ($('#send-print').disabled||paperWarning) return;
   const paper = currentPaper();
   const flag = (value) => value === '' ? null : value === 'true';
-  void product.submit(openedFile, {
+  let files;
+  try {
+    if(batch.some(item=>item.copies!=null&&(!Number.isInteger(item.copies)||item.copies<1||item.copies>99)))throw Error('请在打印范围核对单独设置的份数。');
+    files = batch.map(item=>({file:item.file,crop:item.crop,copies:item.copies,pages:pageNumbers(item.range,item.pages)}));
+  } catch (error) { showFileError(error.message); return; }
+  if (files.some(f=>f.pages.length) && !product.pageSelection) {
+    showFileError('请先将主机服务更新至 v1.0.0。');
+    return;
+  }
+  if (trial) {
+    if (!product.pageSelection) { showFileError('试打需要 v1.0.0 服务。'); return; }
+    const current=files.find(f=>f.file===openedFile);
+    const number=current.pages[0]??1;
+    if(!confirm('试打「'+current.file.name+'」第 '+number+' 页 · '+controls.device.value+' · 1 份？正式打印仍包含此页。'))return;
+    files=[{file:current.file,crop:current.crop,pages:[number]}];
+  } else if(only) files=files.filter(f=>f.file===openedFile);
+  remember();
+  void product.submit(files, {
+    ui:snapshot(),
     printer: controls.device.value,
-    copies: copies(),
+    copies: trial ? 1 : copies(),
     options: {
       paper: /^[0-9]+$/.test(paper.id) ? Number(paper.id) : null,
       landscape: paper.label ? null : orientation === 'landscape',
@@ -461,6 +893,10 @@ $('#settings-form').addEventListener('submit', (event) => {
       duplex: flag($('#duplex').value),
       width: paper.custom ? paper.width : null,
       height: paper.custom ? paper.height : null,
+      nup: trial ? 1 : perSide(),
+      auto_rotate: $('#auto-rotate').checked,
+      trim: $('#trim').checked,
+      trial,
       rotation: paper.label ? Number(controls.rotation.value) : 0,
       scaling: controls.scaling.value,
       gap: labelGap(paper),
@@ -468,7 +904,342 @@ $('#settings-form').addEventListener('submit', (event) => {
       offset_y: offset('y'),
     },
   });
+}
+
+const tools = $('#print-tools');
+const storageKey = () => 'yewu:settings:' + controls.device.value;
+const fields = ['media','width','height','rotation','gap','scaling','x','y'];
+function readLocal(key, fallback) {
+  try {return JSON.parse(localStorage.getItem(key)) ?? fallback;} catch {return fallback;}
+}
+function writeLocal(key, value) {
+  try {localStorage.setItem(key,JSON.stringify(value));return true;} catch {showFileError('浏览器未允许保存偏好。');}
+}
+function snapshot() {
+  return {...Object.fromEntries(fields.map(key=>[key,controls[key].value])),orientation,
+    formWidth:String(installedPapers.find(p=>p.id===controls.media.value)?.width??''),
+    formHeight:String(installedPapers.find(p=>p.id===controls.media.value)?.height??''),
+    mode:$('#print-profile').value,color:$('#color').value,duplex:$('#duplex').value};
+}
+function remember() {
+  if (!installedPapers.length||!controls.device.value||paperWarning)return;
+  const {x='0',y='0'}=readLocal(storageKey(),{});
+  writeLocal(storageKey(),{...snapshot(),x,y});
+}
+function restore(value=readLocal(storageKey(),null)) {
+  if (!value)return;
+  if(!installedPapers.some(p=>p.id===value.media)){
+    if(installedPapers.length)paperWarning='原纸张已不可用，请核对当前纸张';
+    return;
+  }
+  if(value.formWidth&&value.formHeight){
+    const changed=changeNotice({id:value.media,width:+value.formWidth,height:+value.formHeight},installedPapers.find(p=>p.id===value.media));
+    if(changed)paperWarning=changed;
+  }
+  $('#print-profile').value=['office','label'].includes(value.mode)?value.mode:'auto';
+  for (const key of fields) {
+    const control=controls[key];
+    if (value[key] == null) continue;
+    const before=control.value;
+    control.value=value[key];
+    if (!control.value || !control.validity.valid) control.value=before;
+  }
+  for (const key of ['color','duplex']) {
+    if (!$('#'+key+'-field').hidden && ['true','false',''].includes(value[key])) $('#'+key).value=value[key];
+  }
+  setDirection(value.orientation==='landscape'?'landscape':'portrait');
+}
+$('#settings-form').addEventListener('change',event=>{
+  if (event.target !== controls.device) remember();
 });
+$('#settings-form').addEventListener('click',event=>{
+  if (event.target.closest('[data-direction],[data-nudge],#reset-position')) remember();
+});
+function action(text,handler) {
+  const button=document.createElement('button');
+  button.className='text-button press';
+  button.textContent=text;
+  button.onclick=handler;
+  return button;
+}
+let dragged,stripItems=[],stripCurrent;
+function renderStrip(){
+  const strip=$('#filmstrip');
+  strip.hidden=batch.length<2;
+  if(strip.hidden){strip.replaceChildren();stripItems=[];stripCurrent=null;return;}
+  if(stripCurrent===openedFile&&batch.length===stripItems.length&&batch.every((it,i)=>it===stripItems[i]))return;
+  stripItems=batch.slice();stripCurrent=openedFile;
+  strip.replaceChildren(...batch.map((item,i)=>{
+    const button=action('',()=>{if(item.file!==openedFile&&!product.sending)void selectFile(item.file,batch,pendingResume);});
+    button.type='button';
+    button.title=item.file.name;
+    button.setAttribute('aria-label','预览 '+item.file.name);
+    button.setAttribute('aria-pressed',String(item.file===openedFile));
+    const badge=document.createElement('span');badge.textContent=i+1;
+    const img=document.createElement('img');img.src=item.thumb;img.alt='';
+    button.append(img,badge);
+    reorder(button,item,i);
+    return button;
+  }));
+  const selected=strip.querySelector('[aria-pressed=true]');
+  if(selected)strip.scrollLeft=selected.offsetLeft-(strip.clientWidth-selected.clientWidth)/2;
+}
+function reorder(row,item,index){
+  row.draggable=batch.length>1;
+  row.ondragstart=e=>{
+    if(e.target.closest('input')||product.sending){e.preventDefault();return;}
+    dragged=item;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',String(index));
+  };
+  row.ondragend=()=>{dragged=null;for(const b of document.querySelectorAll('[data-target]'))delete b.dataset.target;};
+  row.ondragover=e=>{if(dragged){e.preventDefault();row.dataset.target='';}};
+  row.ondragleave=()=>delete row.dataset.target;
+  row.ondrop=e=>{
+    e.preventDefault();
+    if(!dragged||!batch.includes(dragged)||product.sending)return;
+    batch.splice(batch.indexOf(dragged),1);batch.splice(index,0,dragged);
+    dragged=null;renderList();
+  };
+}
+function renderList() {
+  const list=$('#batch-list');
+  list.replaceChildren();
+  batch.forEach((item,index)=>{
+    const row=document.createElement('div');
+    row.className='tool-item';
+    if(item.thumb) {
+      const img=document.createElement('img');
+      img.src=item.thumb;img.alt='';img.draggable=false;
+      row.append(img);
+    }
+    const input=document.createElement('input');
+    input.className='control press';
+    reorder(row,item,index);
+    input.placeholder='全部';
+    input.value=item.range;
+    input.setAttribute('aria-label',item.file.name+' 页码');
+    input.oninput=()=>{item.range=input.value;refresh();};
+    const qty=document.createElement('input');
+    qty.type='number';qty.min=1;qty.max=99;qty.placeholder=copies()+' 份';
+    qty.className='control press item-qty';qty.value=item.copies??'';
+    qty.setAttribute('aria-label',item.file.name+' 份数');
+    qty.oninput=()=>{item.copies=qty.value===''?undefined:Number(qty.value);refresh();};
+    row.append(action((item.file===openedFile?'✓ ':'')+item.file.name+' · '+item.pages+' 页'+(product.status(item.file)?' · '+product.status(item.file):''),()=>{
+      if (validateRanges()) {tools.close();if(item.file!==openedFile)void selectFile(item.file,batch,pendingResume);}
+    }));
+    for(const [name,field] of [['页码',input],['份数',qty]]){
+      const label=document.createElement('label');
+      label.textContent=name;label.append(field);row.append(label);
+    }
+    for (const delta of [-1,1]) {
+      const target=index+delta;
+      const move=action(delta<0?'上移':'下移',()=>{
+        [batch[index],batch[target]]=[batch[target],batch[index]];renderList();
+      });
+      move.disabled=!batch[target];row.append(move);
+    }
+    if(batch.length>1)row.append(action('移除',()=>{
+      const remaining=batch.filter(v=>v!==item);
+      if(remaining.length===1&&remaining[0].copies!=null&&Number.isInteger(remaining[0].copies)&&remaining[0].copies>=1&&remaining[0].copies<=99){
+        controls.copies.value=remaining[0].copies;remaining[0].copies=undefined;
+      }
+      if(item!==currentItem()){batch=remaining;renderList();return;}
+      const next=remaining.find(v=>{try{pageNumbers(v.range,v.pages);return true;}catch{return false;}});
+      if(!next){$('#tools-error').textContent='请先更正其他文件的页码。';return;}
+      tools.close();
+      void selectFile(next.file,remaining,pendingResume);
+    }));
+    list.append(row);
+  });
+  $('#sort-tip').hidden=$('#batch-bulk').hidden=batch.length<2;
+  refresh();
+}
+$('#bulk-apply').onclick=()=>{
+  const value=$('#bulk-copies').value,range=$('#bulk-range').value.trim();
+  if(!$('#bulk-copies').checkValidity()){ $('#tools-error').textContent='请输入 1 至 99 份。';return;}
+  try{
+    if(!range&&!value){$('#tools-error').textContent='请填写统一页码或份数。';return;}
+    if(range)for(const item of batch)pageNumbers(range,item.pages);
+    for(const item of batch){
+      if(range)item.range=range;
+      if(value)item.copies=Number(value);
+    }
+    $('#tools-error').textContent='';renderList();
+  }catch(error){$('#tools-error').textContent=error.message;}
+};
+function validateRanges() {
+  try {
+    for (const item of batch){
+      pageNumbers(item.range,item.pages);
+      if(item.copies!=null&&(!Number.isInteger(item.copies)||item.copies<1||item.copies>99))throw Error('每个文件允许 1 至 99 份。');
+    }
+    $('#tools-error').textContent='';
+    showFileError('');
+    return true;
+  } catch(error) { $('#tools-error').textContent=error.message; return false; }
+}
+function openTools(templates) {
+  $('#tool-title').textContent=templates?'标签模板':'文件顺序与页码';
+  $('#preset-tools').hidden=true;
+  $('#bulk-range').value=$('#bulk-copies').value='';
+  $('#page-tools').hidden=templates;
+  $('#template-tools').hidden=!templates;
+  $('#tools-error').textContent='';
+  $('#impose-label').hidden=profile==='label';
+  $('#forget-trial').hidden=!product.hasTrial(openedFile);
+  $('#forget-batch').hidden=!batch.some(i=>product.status(i.file));
+  $('#retry-selected').hidden=!['待重试','待核对'].includes(product.status(openedFile));
+  $('#match-result').textContent=templates?'':$('#print-profile').disabled?'自定义标签固定使用标签模式。试打只打印当前文件选中范围的第一页。':'自动模式按设备与纸型判断。试打只打印当前文件选中范围的第一页。';
+  if (templates) renderTemplates(); else renderList();
+  tools.showModal();
+}
+$('#pages-button').onclick=()=>openTools(false);
+$('#templates').onclick=()=>openTools(true);
+$('#close-tools').onclick=()=>{if ($('#page-tools').hidden || validateRanges()) tools.close();};
+tools.oncancel=event=>{if (!$('#page-tools').hidden && !validateRanges()) event.preventDefault();};
+tools.onclose=refresh;
+for (const [selector,mode] of [['#current-only','current'],['#odd-only','odd'],['#even-only','even'],['#all-pages','all']]) {
+  $(selector).onclick=()=>{
+    const item=batch.find(row=>row.file===openedFile);
+    if (!item) return;
+    const pages=Array.from({length:item.pages},(_,i)=>i+1);
+    if (mode==='even' && item.pages===1) { $('#tools-error').textContent='当前文件没有偶数页。';return; }
+    const currentSide=sides()?.find(group=>group.includes(activePage));
+    item.range=mode==='all'?'':mode==='current'?(currentSide?.join(',')??String(activePage)):pages.filter(n=>n%2===(mode==='odd'?1:0)).join(',');
+    renderList();validateRanges();refresh();
+  };
+}
+function trySubmit(trial) {
+  if(!validateRanges()) return;
+  if(!$('#settings-form').checkValidity()) {$('#tools-error').textContent='请先检查纸张尺寸、位置和份数。';return;}
+  tools.close(); sendBatch(trial,!trial);
+}
+$('#trial').onclick=()=>trySubmit(true);
+$('#forget-trial').onclick=()=>{
+  if(confirm('确认已检查任务和实际出纸？清除后再次试打会生成新任务。')){
+    product.forget([openedFile],true);tools.close();showFileError('');refresh();
+  }
+};
+$('#forget-batch').onclick=()=>{
+  if(confirm('将清除本批次的网页回执。已接收的文件可能重复打印，已确认任务列表并要重新开始吗？')){
+    product.forget(batch.map(i=>i.file));tools.close();refresh();
+  }
+};
+$('#retry-selected').onclick=()=>trySubmit(false);
+$('#print-profile').onchange=()=>{refresh();remember();};
+for(const field of ['nup','auto-rotate','trim']) $('#'+field).onchange=refresh;
+$('#match-paper').onclick=async()=>{
+  const file=openedFile;
+  try {
+    const page=await preview.page(activePage);
+    if(file!==openedFile || !tools.open) return;
+    const match=matchingForm(installedPapers,page.width,page.height);
+    const message=$('#match-result');
+    const dims=millimeters.format(page.width)+' × '+millimeters.format(page.height)+' mm';
+    if(profile==='label' && manualGap && page.width>=20 && page.width<=104 && page.height>=20 && page.height<=200) {
+      if(!confirm('将本批次的自定义标签设为 '+dims+'？图片以 96 dpi 估算，请确认与实物匹配。')) return;
+      controls.media.value='custom';
+      controls.width.value=page.width.toFixed(1);
+      controls.height.value=page.height.toFixed(1);
+      refresh();remember();message.textContent='已匹配自定义标签 · '+dims;return;
+    }
+    if(!match || (profile==='label' && match.direction==='landscape')) {
+      message.textContent=dims+' · 未匹配到合适的驱动纸型，保留当前设置。';return;
+    }
+    const form=installedPapers.find(p=>p.id===match.id);
+    if(!confirm('按当前页 '+dims+' 为本批次选择「'+form.name+'」？图片以 96 dpi 估算。')) return;
+    controls.media.value=match.id;
+    setDirection(match.direction); remember();
+    message.textContent='已选择 '+form.name+' · '+dims;
+  }catch{ $('#tools-error').textContent='无法读取当前页尺寸。'; }
+};
+const presetKey=()=>'yewu:presets:'+controls.device.value;
+function renderPresets(){
+  const list=$('#preset-list');
+  list.replaceChildren();
+  const items=readLocal(presetKey(),[]);
+  const a4=installedPapers.find(p=>p.id==='9'||Math.abs(p.width-210)<2&&Math.abs(p.height-297)<2);
+  const builtins=[];
+  if(a4){
+    const office={media:a4.id,orientation:'portrait',mode:'office',color:'',scaling:'fit',x:'0',y:'0',duplex:$('#duplex-field').hidden?'':'false'};
+    builtins.push({...office,name:'A4 办公单面'});
+    if(!$('#duplex-field').hidden)builtins.push({...office,name:'A4 双面 · 长边',duplex:'true'});
+  }
+  if(installedPapers.some(p=>p.id==='custom'))
+    builtins.push({media:'custom',mode:'label',name:'标签 100 × 30 mm',width:'100',height:'30',gap:'2',rotation:'0',scaling:'fit',x:'0',y:'0',color:'',duplex:''});
+  const quick=$('#quick-presets');
+  quick.replaceChildren();
+  quick.hidden=!installedPapers.length||!(items.length+builtins.length);
+  for(const item of [...items,...builtins]){
+    const row=document.createElement('div');
+    row.className='tool-item';
+    row.append(action(item.name,()=>{
+      const issue=presetIssue(item,installedPapers,!$('#color-field').hidden,!$('#duplex-field').hidden);
+      if(issue){$('#tools-error').textContent=issue;return;}
+      if((copies()>1||batch.some(entry=>entry.copies!=null))&&!confirm('应用方案将把本批次的份数统一重置为 1，继续吗？'))return;
+      paperWarning='';historyPositions=[];
+      $('#nup').value=item.nup||'1';
+      $('#trim').checked=item.trim==='true';
+      $('#auto-rotate').checked=item.auto==='true';
+      controls.copies.value='1';
+      for(const entry of batch)entry.copies=undefined;
+      restore(item);refresh();tools.close();
+    }));
+    if(quick.childElementCount<2&&!presetIssue(item,installedPapers,!$('#color-field').hidden,!$('#duplex-field').hidden)){
+      const button=action(item.name,()=>row.firstElementChild.click());
+      button.title='应用方案 · '+item.name;button.type='button';
+      quick.append(button);
+    }
+    if(items.includes(item))row.append(action('删除',()=>{
+      if(!confirm('删除方案「'+item.name+'」？'))return;
+      writeLocal(presetKey(),items.filter(v=>v!==item));renderPresets();
+    }));
+    list.append(row);
+  }
+}
+$('#open-presets').onclick=()=>{
+  $('#page-tools').hidden=$('#template-tools').hidden=true;
+  $('#preset-tools').hidden=false;
+  $('#tool-title').textContent='常用方案';
+  $('#preset-queue').textContent=controls.device.value;
+  $('#preset-name').value='';$('#tools-error').textContent='';
+  renderPresets();tools.showModal();
+};
+$('#preset-save').onclick=()=>{
+  const name=$('#preset-name').value.trim();
+  if(!name||paperWarning||!$('#settings-form').checkValidity()){
+    $('#tools-error').textContent='请填写名称，确认打印参数和纸型有效。';return;
+  }
+  const list=readLocal(presetKey(),[]);
+  if(list.some(p=>p.name===name)&&!confirm('覆盖同名方案？'))return;
+  const item={...snapshot(),name,nup:String(perSide()),trim:String($('#trim').checked),auto:String($('#auto-rotate').checked)};
+  if(writeLocal(presetKey(),[item,...list.filter(v=>v.name!==name)].slice(0,30))){
+    $('#preset-name').value='';$('#tools-error').textContent='';renderPresets();
+  }
+};
+const templateKey='yewu:templates';
+function renderTemplates(){
+  const list=$('#template-list');
+  list.replaceChildren();
+  const custom=readLocal(templateKey,[]);
+  const base=['100x30','40x30','60x40','100x150'].map(size=>{
+    const [width,height]=size.split('x');
+    return {name:width+' × '+height+' mm',media:'custom',width,height,gap:'2',x:'0',y:'0',rotation:'0'};
+  });
+  [...custom,...base].forEach((item,i)=>{
+    const row=document.createElement('div');
+    row.className='tool-item';
+    row.append(action(item.name,()=>{restore(item);remember();tools.close();}));
+    if(i<custom.length) row.append(action('删除',()=>{custom.splice(i,1);writeLocal(templateKey,custom);renderTemplates();}));
+    list.append(row);
+  });
+}
+$('#save-template').onclick=()=>{
+  if (controls.media.value!=='custom') {$('#tools-error').textContent='请先选择自定义标签。';return;}
+  const name=prompt('模板名称',controls.width.value+' × '+controls.height.value+' mm')?.trim();
+  if (!name) return;
+  writeLocal(templateKey,[{...snapshot(),name},...readLocal(templateKey,[]).filter(t=>t.name!==name)].slice(0,30));
+  renderTemplates();
+};
 
 const localPreview = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 if (localPreview) {
@@ -580,27 +1351,118 @@ $('#copy-address').addEventListener('click', async () => {
   feedbackTimer = setTimeout(() => { feedback.textContent = ''; }, 3000);
 });
 
+let moveFrame;
+const openEditor=mountPreviewTools({
+  source:()=>({item:currentItem(),page:()=>preview.page(activePage),dx:offset('x'),dy:offset('y'),paper:driverArea??currentPaper()}),
+  busy:()=>loading||product?.sending||!preview,
+  moving:()=>moving,
+  change:async (file,item)=>{
+    const thumb=thumbnail(await (await openImage(file)).page(1));
+    if(item!==currentItem())return;
+    const entries=batch.map(other=>other===item?{file,range:'',pages:1,thumb,copies:item.copies}:other);
+    await selectFile(file,entries);
+  },
+  apply:refresh,zoom:controls.zoom,
+  move:(x,y,done)=>{
+    if(done){checkpoint({x:done.dx,y:done.dy,scale:controls.scaling.value});return;}
+    controls.x.value=clamp(x,-50,50,0).toFixed(1);
+    controls.y.value=clamp(y,-50,50,0).toFixed(1);
+    cancelAnimationFrame(moveFrame);moveFrame=requestAnimationFrame(refresh);
+  }
+});
+$('#camera').onclick=()=>$('#photo-input').click();
+$('#photo-input').onchange=async e=>{
+  const file=e.target.files[0];e.target.value='';
+  if(!file||product?.sending)return;
+  try{
+    let photo=file;
+    if(!['image/jpeg','image/png'].includes(photo.type)){
+      const content=await openImage(photo),img=content.bitmap,frame=document.createElement('canvas');
+      frame.width=img.width;frame.height=img.height;frame.getContext('2d').drawImage(img,0,0);
+      const blob=await new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.96));
+      if(!blob)throw Error();
+      photo=new File([blob],'拍照.jpg',{type:'image/jpeg'});
+    }
+    await selectFile(photo);
+    if(openedFile===photo)await openEditor(true);
+  }catch{showFileError('照片无法解码，请使用 JPEG 或 PNG。');}
+};
 chooseDevice('office');
 setSidebarOpen(false);
 showPage();
 new ResizeObserver(() => refresh()).observe(sheetViewport);
+new MutationObserver(()=>refresh()).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 
 product = mountProduct({
+  icon:setIcon,
   setDeviceList(queues, selected) {
-    controls.device.replaceChildren(...queues.map((queue) => new Option(queue.name, queue.name)));
+    const extra = selected ? 0 : 1;
+    if (controls.device.value === (selected ?? '') &&
+        controls.device.options.length === queues.length + extra &&
+        controls.device.disabled === !queues.length &&
+        queues.every((q, i) => controls.device.options[i + extra].value === q.name && controls.device.options[i + extra].text === display(q.name))) return;
+    controls.device.replaceChildren(...queues.map((queue) => new Option(display(queue.name), queue.name)));
+    if (queues.length && !selected) controls.device.add(new Option('请选择打印机', ''), 0);
     if (!queues.length) controls.device.add(new Option('暂无可用打印机', ''));
     controls.device.value = selected ?? '';
     controls.device.disabled = !queues.length;
   },
-  setCapabilities(model) {
+  preflight,
+  blocked:()=>Boolean(paperWarning),
+  chooseBatch(message,printer){
+    const dialog=$('#batch-choice');
+    $('#choice-info').textContent=message;
+    dialog.returnValue='cancel';
+    return new Promise(resolve=>{
+      dialog.onclose=()=>{
+        const choice=dialog.returnValue;
+        if(choice==='resume'){
+          if(Array.from(controls.device.options).some(o=>o.value===printer)){
+            const same=controls.device.value===printer;
+            controls.device.value=printer;
+            const row=product.restore(batch,printer);
+            if(row)pendingResume=row;
+            if(same)resumeSettings();
+            else void product.selectQueue(printer);
+            showFileError('请重新选择原批次文件并核对已接收项。');
+          }else showFileError('原打印机不可用，请先检查设备。');
+        }
+        resolve(choice);
+      };
+      dialog.showModal();
+    });
+  },
+  ready(){return canPrint&&Boolean(layoutKey||!areaPending);},
+  unavailable() { canPrint = false; refresh(); },
+  setCapabilities(model, preserve = false) {
+    const media = controls.media.value;
+    const former=installedPapers.find(p=>p.id===media);
+    if(!preserve){paperWarning='';historyPositions=[];}
+    const sameForms = preserve && JSON.stringify(installedPapers) === JSON.stringify(model.papers);
     canPrint = Boolean(model && !model.offline);
     manualGap = model?.manual_gap === true;
     installedPapers = model ? model.papers : [];
-    setProfile(model?.label ? 'label' : 'office');
-    controls.media.replaceChildren(...(installedPapers.length ? installedPapers : papers.office).map((paper) => new Option(paper.name, paper.id)));
+    detectedProfile=model?.label?'label':'office';
+    setProfile(detectedProfile);
+    if (!sameForms) controls.media.replaceChildren(...(installedPapers.length ? installedPapers : papers.office).map((paper) => new Option(paper.name, paper.id)));
     $('#color-field').hidden = !model?.color;
     $('#duplex-field').hidden = !model?.duplex;
-    resetSettings();
+    renderPresets();
+    if (!preserve) {
+      resetSettings();
+      if (model) {restore();resumeSettings();refresh();}
+    } else {
+      if (!model.color) $('#color').value = '';
+      if (!model.duplex) $('#duplex').value = '';
+      if (!sameForms) {
+        layoutKey = undefined;
+        const selected=installedPapers.find(p=>p.id===media);
+        if(selected) controls.media.value=media;
+        const warning=changeNotice(former,selected);
+        if(warning)paperWarning=warning;
+      }
+      refresh();
+    }
   },
   previewA4Test,
   refresh,

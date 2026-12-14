@@ -17,6 +17,8 @@ foreach ($path in @($target, $targetAssets)) {
     }
 }
 
+. (Join-Path $PSScriptRoot 'web-assets.ps1')
+$previous = @(Get-PrintHubAssetSet -SiteRoot $target)
 foreach ($asset in $assets) {
     $path = Join-Path $targetAssets $asset.Name
     if (!(Test-Path -LiteralPath $path)) {
@@ -41,4 +43,6 @@ try {
 } finally {
     if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
 }
+try { Remove-ExpiredPrintHubAssets -SiteRoot $target -Previous $previous }
+catch { Write-Warning "保留了旧网页资源。$_" }
 Write-Output "网页已发布到 $target"

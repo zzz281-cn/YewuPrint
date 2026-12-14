@@ -31,9 +31,22 @@ impl Site {
                 if !root.is_absolute() {
                     return Err(io::Error::other("网页目录必须使用绝对路径。"));
                 }
-                let root = root.canonicalize()?;
-                open_published(&root.join("index.html"))?;
-                Ok(Self::Published(Arc::new(root)))
+                // An older external UI must not mask the freshly installed bundle.
+                if let Ok(root) = root.canonicalize()
+                    && let Ok(file) = open_published(&root.join("index.html"))
+                {
+                    let mut index = String::new();
+                    if file.take(MAX_ASSET).read_to_string(&mut index).is_ok()
+                        && index.contains(concat!("yewu-", env!("CARGO_PKG_VERSION")))
+                    {
+                        return Ok(Self::Published(Arc::new(root)));
+                    }
+                }
+                let bundled = base.join("web");
+                if !bundled.join("index.html").is_file() {
+                    return Err(io::Error::other("安装目录缺少网页文件"));
+                }
+                Ok(Self::Installed(bundled))
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let root = base.join("web");
