@@ -4,7 +4,7 @@
 
 <h1 align="center">页坞打印 · YewuPrint</h1>
 
-<p align="center"><strong>把 Windows 电脑上的 USB 打印机和标签机共享给整个局域网。</strong></p>
+<p align="center"><strong>把 Windows电脑上的 USB 打印机和标签机共享给整个局域网。</strong></p>
 
 <p align="center">
   <a href="https://github.com/zzz281-cn/YewuPrint/releases/download/v3.0.0/YewuPrint-v3.0.0-windows-x64.zip"><strong>下载 Windows x64 安装包</strong></a> ·
