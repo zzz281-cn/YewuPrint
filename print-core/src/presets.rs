@@ -310,22 +310,24 @@ fn import(text: &str, queues: &[String]) -> Result<Value, String> {
     }
     let mut config: Configuration =
         serde_json::from_value(data).map_err(|_| "请选择有效的页坞打印配置。")?;
+    config.settings.default = None;
     validate_preferences(&config.preferences)?;
     config
         .settings
         .normalize(&queues.iter().map(String::as_str).collect::<Vec<_>>())?;
-    let default = config.settings.default.as_deref().unwrap_or("自动");
+
     let shared = if config.settings.shared.is_empty() {
         "无".to_string()
     } else {
         config.settings.shared.join("、")
     };
     let prompt = format!(
-        "导入同名设备偏好和模板，替换默认队列及共享名单？默认队列为 {default}。共享设备为 {shared}。"
+        "导入同名设备偏好和模板，替换共享名单？共享设备为 {shared}。"
     );
     Ok(json!({"settings":config.settings,"preferences":config.preferences,"prompt":prompt}))
 }
-fn export(settings: Settings, preferences: BTreeMap<String, Value>) -> Result<String, String> {
+fn export(mut settings: Settings, preferences: BTreeMap<String, Value>) -> Result<String, String> {
+    settings.default = None;
     validate_preferences(&preferences)?;
     let config = Configuration {
         format: "YewuPrint-1".into(),

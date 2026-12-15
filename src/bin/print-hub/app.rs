@@ -158,6 +158,7 @@ fn run(
         layouts: Default::default(),
         lan: !address.ip().is_loopback(),
         started: std::time::Instant::now(),
+        instance_id: store::token()?,
         q5_device: Mutex::new(()),
         discovery: Arc::new(Discovery::new()),
         enrollment: Enrollment::open(&root, address.port()).map(Arc::new),
@@ -296,6 +297,7 @@ pub(crate) struct Desk {
     layouts: Cache<printing::Layout>,
     lan: bool,
     pub(crate) started: std::time::Instant,
+    instance_id: String,
     q5_device: Mutex<()>,
     discovery: Arc<Discovery>,
     enrollment: Option<Arc<Enrollment>>,
@@ -493,13 +495,6 @@ async fn bootstrap(
     let config = desk.store.settings();
     let mut queues = system(printing::list).await?;
     queues.retain(|queue| allowed(&desk, address, &queue.name));
-    let auto_single = config.default.is_none() && queues.len() == 1;
-    let configured_default = config
-        .default
-        .filter(|name| queues.iter().any(|queue| &queue.name == name));
-    let default = configured_default
-        .clone()
-        .or_else(|| auto_single.then(|| queues[0].name.clone()));
     let local_management = local_browser(address, &headers);
     let shared: Vec<_> = config
         .shared
@@ -507,10 +502,10 @@ async fn bootstrap(
         .filter(|name| queues.iter().any(|queue| &queue.name == name))
         .collect();
     let mut response = Json(
-        json!({"visual_crop":true,"layout_v2":true,"driver_layout":true,"version":env!("CARGO_PKG_VERSION"),"queues":queues,"default":default,"local":address.ip().is_loopback(),
+        json!({"visual_crop":true,"layout_v2":true,"driver_layout":true,"version":env!("CARGO_PKG_VERSION"),"queues":queues,"default":null,"instance_id":desk.instance_id,"local":address.ip().is_loopback(),
         "shared":shared, "lan_enabled":desk.lan,"lan_host":if desk.lan{lan_host()}else{None},
         "local_management":local_management, "recovery":if local_management {desk.store.recovery()} else {None},
-        "configured_default":local_management.then_some(configured_default).flatten(),
+        "configured_default":null,
         "local_sharing":local_management && desk.lan, "discovery":local_management,
         "inline_add":local_management && desk.enrollment.is_some()}),
     )

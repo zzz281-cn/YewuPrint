@@ -1,7 +1,7 @@
 import {core,area,result,input,run} from './core.js';
 // A disappeared queue must never silently redirect an open document.
-export function chooseQueue(boot, previous, initial, remembered) {
-  return run('media',{kind:'choose',boot,previous,initial:Boolean(initial),remembered});
+export function chooseQueue(boot, previous, initial) {
+  return run('media',{kind:'choose',boot,previous,initial:Boolean(initial)});
 }
 
 export function placement(paper,w,h,mode,x=0,y=0){

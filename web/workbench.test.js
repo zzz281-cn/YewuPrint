@@ -9,10 +9,10 @@ const label={width:100,height:30};
 const a4={width:210,height:297};
 const opts={scaling:'fit',rotation:0,offset_x:0,offset_y:0,nup:1};
 
-test('remember a valid last selection only on opening and respect the explicit default',()=>{
+test('always start without a printer, even if only one is available',()=>{
   const boot={driver_layout:true,queues:[{name:'A'},{name:'B'}]};
-  assert.equal(chooseQueue(boot,null,true,'B'),'B');
-  assert.equal(chooseQueue({...boot,default:'A'},null,true,'B'),'A');
+  assert.equal(chooseQueue({queues:[{name:'B'}]},null,true),null);
+  assert.equal(chooseQueue({...boot,default:'A'},null,true,'B'),null);
   assert.equal(chooseQueue(boot,null,true,'gone'),null);
   assert.equal(chooseQueue(boot,'gone',false,'B'),null);
 });

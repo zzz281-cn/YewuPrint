@@ -1,5 +1,6 @@
+import {queueStatus,connectedView} from './queue-status.js';
 import {mediaRule,presetRule} from './planning.js';
-import {alias,display,mountAlerts,read,save,confirmDialog} from './preferences.js';
+import {alias,display,mountAlerts,save,confirmDialog} from './preferences.js';
 import {mountReports} from './reports.js';
 import { batchSender } from './batch.js';
 import qrcode from 'qrcode-generator';
@@ -84,23 +85,23 @@ export function mountProduct(workbench) {
   let sending = false;
   let landscape = false;
   let discovered = [];
-  let scanning = false;
+
   let scannedAt = 0;
   let adding = false;
   let savingSharing = false;
-  let defaultSetting = null;
-  let maintenanceReading = 0;
+  try { localStorage.removeItem('yewu:lastPrinter'); } catch { /* Storage is optional. */ }
+
   let maintainedDevice;
   let calibrating = false;
 
-  async function api(path, { method = 'GET', body, current } = {}) {
+  async function api(path, { method = 'GET', body, current, pollOnce } = {}) {
     const headers = new Headers();
     if (method !== 'GET') headers.set('X-Print-Hub', '1');
     if (body && !(body instanceof FormData)) {
       headers.set('Content-Type', 'application/json');
       body = JSON.stringify(body);
     }
-    if(current)headers.set('Prefer','respond-async');
+    if(current||pollOnce)headers.set('Prefer','respond-async');
     const deadline=Date.now()+180000;
     for(;;){
       if(current&&!current())throw new DOMException('队列已切换','AbortError');
@@ -117,13 +118,43 @@ export function mountProduct(workbench) {
     }
   }
 
-  async function connect(initial = false) {
+  let scanRequest;
+  async function connectedSnapshot(info, force = false) {
+    if (info.discovery) {
+      if (force || !scannedAt || Date.now() - scannedAt >= 20000) {
+        scanRequest ??= scanDevices().finally(() => { scanRequest = undefined; });
+        await scanRequest;
+      }
+      return connectedView(info, discovered);
+    }
+    // Remote browsers may only read the queues explicitly shared with them.
+    // Never invoke the host-only discovery endpoint from a LAN session.
+    const devices = await Promise.all(info.queues.map(async ({name}) => {
+      try {
+        const caps = await api('printers/' + encodeURIComponent(name), {pollOnce:true});
+        if (caps.offline === false && caps.port && !queueStatus(caps).other)
+          return {queue:name, state:'online'};
+      } catch { /* No positive status for this queue. */ }
+      return {queue:name, state:'unconfirmed'};
+    }));
+    return connectedView(info, devices);
+  }
+
+
+  async function connect(initial = false, force = false) {
     const revision = ++connecting;
     try {
-      const information = await api('bootstrap');
+      const raw = await api('bootstrap');
       if (revision !== connecting) return;
+      if (!boot) {
+        workbench.setDeviceList([], null);
+        $('#device-select').options[0].textContent='正在检查连接…';
+        $('#preview-devices').hidden = true;
+      }
+      const information = await connectedSnapshot(raw, force);
+      if (revision !== connecting) return;
+      const restarted = boot && boot.instance_id !== information.instance_id;
       boot = information;
-      defaultSetting = information.configured_default ?? null;
       $('#service-mode').textContent = '服务已连接';
       setServiceStatus('online');
       $('#preview-devices').hidden = true;
@@ -131,7 +162,7 @@ export function mountProduct(workbench) {
       $('#device-preview-note').hidden = true;
       $('#discovered-devices').hidden = !boot.discovery;
       $('#refresh-devices').textContent = boot.discovery ? '扫描设备' : '刷新列表';
-      const selected = chooseQueue(boot, selection, initial, read('lastPrinter'));
+      const selected = chooseQueue(boot, selection, initial || restarted);
       workbench.setDeviceList(boot.queues, selected);
       renderDevices();
       renderConnections();
@@ -139,11 +170,13 @@ export function mountProduct(workbench) {
       renderManagement();
       if (activePage === 'maintenance') renderMaintenance();
       if (activePage === 'jobs') void loadJobs();
-      if (activePage === 'devices' && !scannedAt) void scanDevices();
+
       await selectQueue(selected);
     } catch (error) {
       if (revision !== connecting) return;
       if (boot) {
+        workbench.setDeviceList([], null);
+        await selectQueue(null);
         workbench.unavailable();
         $('#queue-state').textContent='状态未知';
         setTone('#queue-state','warning');
@@ -192,12 +225,24 @@ export function mountProduct(workbench) {
     try {
       const caps = capabilities ?? await api('printers/' + encodeURIComponent(name),{current:()=>revision===selecting});
       if (revision !== selecting) return;
+      if (caps.offline) {
+        // Invalidate the stale scan without touching saved sharing preferences.
+        discovered = discovered.filter(d => d.queue !== name);
+        scannedAt = 0;
+        boot.queues = boot.queues.filter(q => q.name !== name);
+        boot.shared = boot.shared.filter(q => q !== name);
+        workbench.setDeviceList(boot.queues, null);
+        renderDevices();
+        renderConnections();
+        renderSharing();
+        return selectQueue(null);
+      }
       const record=discovered.find(d=>d.queue===name);
       const recent=Date.now()-scannedAt<30000;
-      const state=caps.offline?(caps.reason||'暂不可用'):caps.manual_gap?'USB 已连接':
-        recent&&record?.state==='online'?'在线':recent&&record?.state==='offline'?'扫描离线':'队列可用';
-      $('#queue-state').toggleAttribute('data-unavailable',caps.offline);
-      setTone('#queue-state', caps.offline ? 'danger' : recent && record?.state === 'offline' ? 'warning' : 'success');
+      const state=caps.manual_gap?'USB 已连接':
+        recent&&record?.state==='online'?'在线':'队列可用';
+      $('#queue-state').removeAttribute('data-unavailable');
+      setTone('#queue-state','success');
       const port=boot.local?caps.port:'';
       $('#queue-state').textContent=[port?.length<=18?port:'',state].filter(Boolean).join(' · ');
       $('#queue-state').title=[name,port,state].filter(Boolean).join(' · ');
@@ -210,8 +255,8 @@ export function mountProduct(workbench) {
         workbench.setCapabilities({ ...caps, label, papers: forms }, preserve && !office);
         capsKey=fingerprint;
       }
-      $('#submit-state').textContent = caps.offline ? (caps.reason || '打印机暂不可用') : workbench.blocked()?'请核对纸张':'可以打印';
-      setTone('#submit-state', caps.offline ? 'danger' : workbench.blocked() ? 'warning' : 'success');
+      $('#submit-state').textContent = workbench.blocked()?'请核对纸张':'可以打印';
+      setTone('#submit-state', workbench.blocked() ? 'warning' : 'success');
     } catch (error) {
       if (revision !== selecting) return;
       if(error.status===503||error.name==='TimeoutError'){waiting();return;}
@@ -285,42 +330,95 @@ export function mountProduct(workbench) {
     $('#ipp-controls').hidden = !usable || !boot.shared.length;
     $('#ipp-empty').hidden = Boolean(boot.shared.length);
     if (boot.shared.length) fillIpp();
+    else $('#ipp-address').value = '';
+  }
+
+  let inspectedName = '';
+  let printers = new Map();
+
+  function selectInspection(name) {
+    inspectedName = name;
+    for (const [key, row] of printers) row.button.setAttribute('aria-pressed', String(key === name));
+    $('#inspected-name').textContent = name ? display(name) : '暂无可确认的设备';
+    $('#maintenance-print').disabled = true;
+    const caps = printers.get(name)?.caps;
+    inspectMaintenanceDevice(name, caps);
+    if (!caps) {
+      $('#maintenance-status').textContent = name ? '状态待确认' : '';
+      $('#device-advice').textContent = name ? '请刷新状态后重试。' : '展开其他队列可检查连接状态。';
+    }
+  }
+
+  async function readQueue(name,row) {
+    if (row.pending) return;
+    row.pending = true;
+    const current = () => printers.get(name) === row && activePage === 'maintenance';
+    try {
+      row.caps = await api('printers/'+encodeURIComponent(name),{current});
+    } catch {
+      row.caps = null;
+    } finally { row.pending = false; }
+    if (!current()) return;
+    const {other,label} = queueStatus(row.caps);
+    row.badge.textContent = row.caps ? label : '状态待确认';
+    row.badge.dataset.tone = other ? 'muted' : 'success';
+    const list = $(other ? '#other-list' : '#maintenance-list');
+    const previousList = row.button.parentElement;
+    if (previousList !== list) list.append(row.button);
+    const count = $('#other-list').childElementCount;
+    $('#other-summary').textContent = '其他 Windows 队列（'+count+'） · 未连接或待确认';
+    $('#other-queues').hidden = !count;
+    if (inspectedName === name) {
+      if (other && list !== previousList) $('#other-queues').open = true;
+      selectInspection(name);
+    } else if (!inspectedName && !other) {
+      const preferred = printers.get(selection);
+      if (name === selection || !preferred?.pending) selectInspection(name);
+    } else if (!inspectedName && name === selection) {
+      const first = $('#maintenance-list').firstElementChild;
+      if (first) selectInspection(first.value);
+    }
   }
 
   function renderMaintenance() {
-    const picker = $('#maintenance-printer');
-    const queues = boot.local ? boot.queues : [];
-    const previous = picker.value;
-    const name = queues.some((queue) => queue.name === previous) ? previous : selection ?? boot.default;
-    picker.replaceChildren(...queues.map((queue) => new Option(display(queue.name), queue.name)));
-    if (queues.some((queue) => queue.name === name)) picker.value = name;
-    $('#maintenance-device-label').textContent = '已安装的打印机（' + queues.length + ' 台）';
+    const queues = boot.local ? boot.installed : [];
+    printers = new Map();
+    $('#maintenance-list').replaceChildren();
+    $('#other-list').replaceChildren();
+    $('#other-queues').open = false;
+    $('#other-queues').hidden = !queues.length;
+    $('#other-summary').textContent = '正在检查 Windows 队列…';
     $('#maintenance-device').hidden = !queues.length;
     $('#maintenance-empty').hidden = Boolean(queues.length);
     $('#maintenance-empty').textContent = '暂无已安装的打印机。请在 Windows 设置中添加设备后刷新。';
-    void inspectMaintenanceDevice(picker.value);
+    selectInspection('');
+    for (const {name} of queues) {
+      const button = makeButton('', () => selectInspection(name));
+      button.value = name;
+      button.setAttribute('aria-pressed','false');
+      const badge = element('span','读取中…','pill');
+      button.append(element('strong',display(name)),badge);
+      $('#other-list').append(button);
+      printers.set(name,{button,badge});
+    }
+    for (const [name,row] of printers) void readQueue(name,row);
   }
 
-  async function inspectMaintenanceDevice(name,cached) {
-    const revision = ++maintenanceReading;
+  function inspectMaintenanceDevice(name,caps) {
     maintainedDevice = undefined;
-    let q5 = false;
+    const q5 = Boolean(caps?.manual_gap);
     $('#live-calibration').hidden = !q5 || !boot?.local_management;
-    $('#q5-diagnostics').hidden = !q5;
+    $('#q5-diagnostics').hidden = !q5 || name !== 'HPRT Q5';
     $('#probe-calibration').hidden = Boolean(boot?.local_management);
     if (!q5) $('#q5-diagnostics').open = false;
     $('#calibrate-q5').disabled = true;
     $('#maintenance-facts').hidden = true;
     $('#maintenance-test-page').hidden = true;
     showMessage('#maintenance-error');
-    if (!name) return;
+    if (!caps) return;
     const status = $('#maintenance-status');
     $('#device-advice').textContent='';
-    status.dataset.state = 'unconfirmed';
-    status.textContent = driverWait;
     try {
-      const caps = cached ?? await api('printers/' + encodeURIComponent(name),{current:()=>revision===maintenanceReading});
-      if (revision !== maintenanceReading) return;
       const paper = caps.papers.find(({ id }) => id === caps.default_paper)?.name;
       const size = caps.width > 0 && caps.height > 0
         ? dimensions.format(caps.width) + ' × ' + dimensions.format(caps.height) + ' mm' : '';
@@ -328,21 +426,20 @@ export function mountProduct(workbench) {
       $('#maintenance-port').textContent = caps.port || '未报告';
       $('#maintenance-color').textContent = caps.color ? '支持' : '驱动未报告支持';
       $('#maintenance-duplex').textContent = caps.duplex ? '支持' : '驱动未报告支持';
-      status.textContent = caps.offline ? '队列暂不可用' : '队列未报告异常';
-      status.dataset.state = caps.offline ? 'offline' : 'online';
-      q5 = caps.manual_gap;
-      $('#live-calibration').hidden = !q5 || !boot.local_management;
-      $('#q5-diagnostics').hidden = !q5 || name !== 'HPRT Q5';
+      status.textContent = queueStatus(caps).label;
+      status.dataset.state = caps.offline ? 'offline' : queueStatus(caps).other ? 'unconfirmed' : 'online';
       if (caps.reason) status.textContent=caps.reason;
       const advice={'设备离线':'检查电源和 USB 或网络连接。','卡纸':'按设备提示清除卡纸后合盖。','缺纸':'补充匹配尺寸的纸张。','队列暂停':'在 Windows 打印队列中恢复打印。','USB 未连接':'重新连接原 USB 端口。','USB 连接待确认':'请核对设备与原 USB 端口的对应关系。','脱机使用':'在 Windows 中关闭脱机使用。','机盖打开':'请合上机盖。'};
       $('#device-advice').textContent='队列 '+(caps.queued??0)+' 项 · '+(caps.supplies??'驱动未报告耗材警告')+'。'+(advice[caps.reason]??(caps.offline?'请查看设备面板。':''))+' 每 15 秒检查一次。';
       const paperId = q5 ? null : a4Paper(caps);
       maintainedDevice = { name, caps, paperId };
+      const available = !caps.offline && boot.queues.some(q => q.name === name);
+      $('#maintenance-print').disabled = !available;
       $('#maintenance-facts').hidden = false;
-      $('#maintenance-test-page').hidden = paperId === null;
+      $('#maintenance-test-page').hidden = !available || paperId === null;
       $('#calibrate-q5').disabled = calibrating || !q5 || caps.offline || !boot.local_management;
     } catch (error) {
-      if (revision !== maintenanceReading) return;
+
       if(error.status===503||error.name==='TimeoutError'){status.textContent=driverWait;return;}
       status.textContent = '状态待确认';
       showMessage('#maintenance-error', '无法读取驱动状态。' + error.message);
@@ -350,7 +447,6 @@ export function mountProduct(workbench) {
   }
 
   function choose(name){
-    save('lastPrinter',name);
     return selectQueue(name);
   }
   function openPrintQueue(name) {
@@ -391,7 +487,6 @@ export function mountProduct(workbench) {
       }
       info.append(titleLine);
       const details=[device?.source==='LAN'?'局域网':device?.source,device?.detail,
-        queue.name===defaultSetting?'工作台默认':'',queue.default?'Windows 默认':'',
         boot.shared.includes(queue.name)?'已共享':''].filter(Boolean);
       if(details.length)info.append(element('small',details.join(' · '),'muted'));
       if (device) actions.append(deviceStatus(device));
@@ -438,8 +533,7 @@ export function mountProduct(workbench) {
   }
 
   async function scanDevices() {
-    if (!boot?.discovery || scanning) return;
-    scanning = true;
+
     const button = $('#refresh-devices');
     button.disabled = true;
     button.textContent = '正在扫描…';
@@ -448,17 +542,19 @@ export function mountProduct(workbench) {
       const result = await api('discovery', { method: 'POST' });
       discovered = result.devices;
       scannedAt = Date.now();
-      renderDevices();
-      const available = discovered.filter((device) => !device.queue);
+      const available = discovered.filter((device) => !device.queue && device.state === 'online');
       $('#discovered-device-list').replaceChildren(...available.map(deviceRow));
       const description = available.length
         ? '找到 ' + available.length + ' 台未添加的设备，选择要添加的一台。'
         : '本次没有找到新的 USB 或局域网打印机。';
       $('#discovery-status').textContent = [description, ...result.notes].join(' ');
     } catch (error) {
+      discovered = [];
+      scannedAt = 0;
+      $('#discovered-device-list').replaceChildren();
       $('#discovery-status').textContent = error.message;
     } finally {
-      scanning = false;
+
       button.disabled = false;
       button.textContent = '扫描设备';
     }
@@ -490,8 +586,7 @@ export function mountProduct(workbench) {
           continue;
         }
         if (result.state === 'added' || result.state === 'incomplete') {
-          await connect();
-          await scanDevices();
+          await connect(false,true);
           showMessage(note, result.queue ? '已添加「' + result.queue + '」。' : 'Windows 已处理添加请求。当前列表里还没有看到新队列。');
         } else {
           const reason = result.state === 'canceled' ? '已取消添加。'
@@ -533,8 +628,6 @@ export function mountProduct(workbench) {
       });
       const meta=element('div','','share-choice-meta');
       meta.append(element('strong',display(queue.name)));
-      const hints=[queue.name===defaultSetting?'工作台默认':'',queue.default?'Windows 默认':'',queue.name===selection?'当前使用':''].filter(Boolean);
-      if(hints.length)meta.append(element('small',hints.join(' · ')));
       item.append(meta, input);
       return item;
     });
@@ -553,9 +646,6 @@ export function mountProduct(workbench) {
     $('#data-info').hidden=$('#service-info').hidden=!boot.local_management;
     $('#version-info').textContent='服务 v'+(boot.version ?? '旧版')+' · 网页 v'+document.querySelector('meta[name="application-version"]').content.replace(/^yewu-/,'');
     if(boot.recovery) showMessage('#config-result',boot.recovery);
-    $('#management-options').hidden = !boot.local_management;
-    const dropdown = $('#default-printer');
-    dropdown.replaceChildren(new Option('记住上次选择', ''), ...boot.queues.map((queue) => new Option(display(queue.name), queue.name)));
     syncSharing();
   }
 
@@ -565,14 +655,10 @@ export function mountProduct(workbench) {
       input.checked = boot.shared.includes(input.value);
       input.disabled = savingSharing || !boot.local_sharing;
     }
-    const dropdown = $('#default-printer');
-    dropdown.value = defaultSetting ?? '';
-    dropdown.disabled = savingSharing;
   }
 
   function applySharing(settings) {
     boot.shared = settings.shared.filter(name => boot.queues.some(queue => queue.name === name));
-    defaultSetting = settings.default;
     renderDevices();
     renderConnections();
     syncSharing();
@@ -692,8 +778,7 @@ export function mountProduct(workbench) {
   }
 
   $('#refresh-devices').addEventListener('click', async () => {
-    await connect();
-    void scanDevices();
+    await connect(false,true);
   });
   $('#refresh-maintenance').addEventListener('click', async (event) => {
     const button = event.currentTarget;
@@ -701,10 +786,9 @@ export function mountProduct(workbench) {
     try { await connect(); }
     finally { button.disabled = false; }
   });
-  $('#maintenance-printer').addEventListener('change', (event) => void inspectMaintenanceDevice(event.target.value));
   $('#maintenance-print').addEventListener('click', () => {
-    const name = $('#maintenance-printer').value;
-    if (name) openPrintQueue(name);
+    const name = inspectedName;
+    if (name && boot.queues.some(q => q.name === name)) openPrintQueue(name);
   });
   $('#maintenance-test-page').addEventListener('click', async () => {
     const device = maintainedDevice;
@@ -758,7 +842,7 @@ export function mountProduct(workbench) {
       a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));
       a.download='YewuPrint-config.json';a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),10000);
-      showMessage('#config-result','已导出设备偏好、模板、默认队列和共享名单，不含文件和任务。');
+      showMessage('#config-result','已导出设备偏好、模板和共享名单，不含文件和任务。');
     }catch(err){showMessage('#config-result',err.message);}
   };
   $('#import-config').onclick=()=>$('#config-file').click();
@@ -769,7 +853,7 @@ export function mountProduct(workbench) {
     try{
       if(file.size>524288)throw Error('配置文件过大。');
       const {settings,preferences:prefs,prompt}=presetRule({
-        kind:'import',text:await file.text(),queues:boot.queues.map(q=>q.name)
+        kind:'import',text:await file.text(),queues:boot.installed.map(q=>q.name)
       });
       if(!await confirmDialog({title:'确认导入配置',message:prompt,okText:'导入配置'}))return;
       const before=preferences();
@@ -805,11 +889,6 @@ export function mountProduct(workbench) {
     try {const result=await api('purge',{method:'POST'});showMessage('#purge-result','已清除 '+result.removed+' 个文件。');if(boot.visual_crop)void reportIsolated();}
     catch(error){showMessage('#purge-result',error.message);}
   };
-  $('#default-printer').addEventListener('change', (event) => {
-    if (!boot?.local_management) return;
-    void saveSettings('settings', { method: 'PATCH', body: { default: event.target.value || null } },
-      '#management-feedback', '已更新默认打印机。');
-  });
   for (const button of document.querySelectorAll('[data-job-filter]')) {
     button.addEventListener('click', () => { history = button.dataset.jobFilter === 'history'; void loadJobs(); });
   }
@@ -824,9 +903,9 @@ export function mountProduct(workbench) {
     updating = true;
     const revision = selecting;
     try {
-      const info = await api('bootstrap');
+      const info = await connectedSnapshot(await api('bootstrap'));
       if (revision !== selecting || sending || activePage !== 'print') return;
-      const name = chooseQueue(info, selection, false);
+      const name = chooseQueue(info, selection, boot.instance_id !== info.instance_id);
       boot = info;
       $('#service-mode').textContent = '服务已连接';
       setServiceStatus('online');
@@ -844,6 +923,8 @@ export function mountProduct(workbench) {
       if(revision===selecting && activePage==='print') await selectQueue(name);
     } catch {
       if (revision === selecting) {
+        workbench.setDeviceList([], null);
+        await selectQueue(null);
         workbench.unavailable();
         $('#queue-state').textContent='状态未知';
         setTone('#queue-state','warning');
@@ -856,28 +937,14 @@ export function mountProduct(workbench) {
   }
   document.addEventListener('visibilitychange', ()=>{void loadJobs();void refreshStatus();});
   setInterval(refreshStatus, 12000);
+  setInterval(() => {
+    if (boot && !document.hidden && !savingSharing && !adding && !sending &&
+        (activePage === 'devices' || activePage === 'connect')) void connect(false,true);
+  }, 30000);
   setInterval(()=>{
     if(activePage!=='maintenance'||document.hidden||!boot?.local_management||calibrating)return;
-    const name=$('#maintenance-printer').value;
-    if(name) void monitor(name);
+    for (const [name,row] of printers) void readQueue(name,row);
   },15000);
-  let monitoring=false;
-  async function monitor(name){
-    if(monitoring)return;
-    monitoring=true;
-    const revision=maintenanceReading;
-    try {
-      const caps=await api('printers/'+encodeURIComponent(name),{current:()=>revision===maintenanceReading&&activePage==='maintenance'});
-      if(revision!==maintenanceReading||activePage!=='maintenance')return;
-      await inspectMaintenanceDevice(name,caps);
-    }catch{
-      if(revision===maintenanceReading){
-        $('#maintenance-status').textContent='驱动响应中';
-        $('#calibrate-q5').disabled=true;
-        $('#device-advice').textContent='正在等待驱动，稍后自动重试。';
-      }
-    }finally{monitoring=false;}
-  }
   void connect(true);
   return {
     status:sender.status,
@@ -899,9 +966,7 @@ export function mountProduct(workbench) {
       void loadJobs();
       if (page === 'connect' && boot) void connect();
       if (page === 'maintenance' && boot) void connect();
-      if (page === 'devices' && boot?.discovery && Date.now() - scannedAt > 15000) {
-        void connect().then(() => scanDevices());
-      }
+      if (page === 'devices' && boot) void connect();
     },
   };
 }

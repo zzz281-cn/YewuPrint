@@ -188,37 +188,13 @@ struct Queue {
 #[serde(default)]
 struct Boot {
     queues: Vec<Queue>,
-    driver_layout: bool,
-    default: Option<String>,
-    configured_default: Option<String>,
 }
 impl Boot {
-    fn choose(
-        &self,
-        previous: Option<String>,
-        initial: bool,
-        remembered: Option<String>,
-    ) -> Option<String> {
-        let exists = |name: &String| self.queues.iter().any(|q| q.name == *name);
-        if let Some(prior) = previous.filter(exists) {
-            return Some(prior);
-        }
-        // Reconnecting must never move an already open document to a different queue.
-        if !initial {
+    fn choose(&self, previous: Option<String>, initial: bool) -> Option<String> {
+        if initial {
             return None;
         }
-        let preferred = if self.driver_layout {
-            &self.default
-        } else {
-            &self.configured_default
-        };
-        preferred
-            .clone()
-            .filter(exists)
-            .or_else(|| remembered.filter(exists))
-            .or_else(|| {
-                (!self.driver_layout && self.queues.len() == 1).then(|| self.queues[0].name.clone())
-            })
+        previous.filter(|name| self.queues.iter().any(|q| q.name == *name))
     }
 }
 #[derive(Deserialize)]
@@ -228,7 +204,6 @@ enum Request {
         boot: Boot,
         previous: Option<String>,
         initial: bool,
-        remembered: Option<String>,
     },
     Model {
         caps: Capabilities,
@@ -267,8 +242,7 @@ pub fn dispatch(data: Value) -> Result<Value, String> {
             boot,
             previous,
             initial,
-            remembered,
-        } => json!(boot.choose(previous, initial, remembered)),
+        } => json!(boot.choose(previous, initial)),
         Request::Model { caps, name, office } => caps.model(&name, office),
         Request::A4 { caps } => json!(caps.a4_id()),
         Request::Match {

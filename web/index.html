@@ -186,7 +186,7 @@
             <div class="settings-fields">
               <label class="field device-field">
                 <span class="field-head"><span>打印机</span><small id="queue-state" class="pill pill-compact"></small></span>
-                <span class="select-wrap select-device"><i data-icon="printer" id="device-icon"></i><select id="device-select" class="control press">
+                <span class="select-wrap select-device"><i data-icon="printer" id="device-icon"></i><select id="device-select" autocomplete="off" class="control press">
                   <option value="office">办公打印机 · IPP</option>
                   <option value="label">汉印 Q5 · USB</option>
                 </select><i data-icon="down"></i></span>
@@ -341,9 +341,9 @@
         </button>
       </div>
       <div id="windows-devices" class="panel secondary-panel" hidden>
-        <div class="secondary-heading"><h2>Windows 打印机</h2><button id="refresh-devices" class="button button-secondary press" type="button">刷新列表</button></div>
+        <div class="secondary-heading"><h2>已连接的打印机</h2><button id="refresh-devices" class="button button-secondary press" type="button">刷新列表</button></div>
         <div id="live-device-list" class="job-list"></div>
-        <p id="live-device-empty" class="device-note muted" hidden>在 Windows 设置中添加打印机后，再刷新列表。</p>
+        <p id="live-device-empty" class="device-note muted" hidden>暂无已连接的打印机。请检查电源和连接后刷新。</p>
         <section id="discovered-devices" class="discovered-devices" aria-labelledby="discovered-title" hidden>
           <h2 id="discovered-title">发现的设备</h2>
           <p id="discovery-status" class="muted" role="status"></p>
@@ -380,7 +380,7 @@
         <section id="sharing-controls" class="sharing-controls" aria-labelledby="sharing-title" hidden>
           <div class="secondary-heading"><h2 id="sharing-title">共享打印机</h2><span id="sharing-state" class="pill"></span></div>
           <div id="share-choices" class="share-choices"></div>
-          <p id="sharing-empty" class="muted" hidden>先在「打印机」页添加设备。</p>
+          <p id="sharing-empty" class="muted" hidden>暂无已连接的打印机可供共享。</p>
           <p id="sharing-unavailable" class="muted" hidden>请使用桌面快捷方式打开已更新的本机工作台。</p>
           <p id="sharing-feedback" class="muted" role="status" hidden></p>
         </section>
@@ -424,11 +424,13 @@
             </div>
             <p class="muted" id="maintenance-empty">连接 Windows 打印服务后，这里会显示已安装的设备。</p>
             <div id="maintenance-device" class="maintenance-device" hidden>
-              <div class="maintenance-picker">
-                <label class="field field-stack" for="maintenance-printer">
-                  <span id="maintenance-device-label">已安装的打印机</span>
-                  <span class="select-wrap"><select id="maintenance-printer" class="control press"></select><i data-icon="down"></i></span>
-                </label>
+              <div id="maintenance-list" class="queue-tiles" role="group" aria-label="打印机"></div>
+              <details id="other-queues" hidden>
+                <summary id="other-summary"></summary>
+                <div id="other-list" class="queue-tiles"></div>
+              </details>
+              <div class="secondary-heading">
+                <strong id="inspected-name"></strong>
                 <span id="maintenance-status" class="pill device-status" role="status"></span>
               </div>
               <dl id="maintenance-facts" class="maintenance-facts" hidden>
@@ -457,12 +459,6 @@
           </section>
         </div>
         <div class="maintenance-stack">
-          <section id="management-options" class="panel secondary-panel maintenance-card" aria-labelledby="default-printer-title" hidden>
-            <h2 id="default-printer-title"><span aria-hidden="true" class="heading-icon" data-icon="printer"></span>工作台默认打印机</h2>
-            <p class="muted">优先使用指定设备。未指定时，此浏览器会记住上次选择。</p>
-            <div class="select-wrap" id="management-default"><select id="default-printer" class="control press" aria-labelledby="default-printer-title"></select><i data-icon="down"></i></div>
-            <p id="management-feedback" class="muted" role="status" hidden></p>
-          </section>
           <section class="panel secondary-panel maintenance-card" id="service-info" hidden>
             <h2><span aria-hidden="true" class="heading-icon" data-icon="upload"></span>软件更新</h2>
             <p class="muted" id="version-info"></p>

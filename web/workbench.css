@@ -148,9 +148,6 @@
 .maintenance-card { align-content: start; }
 .maintenance-card > button { justify-self: start; }
 .maintenance-card p { font-size: 14px; }
-.maintenance-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; }
-.maintenance-picker .field { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
-.maintenance-picker .pill { margin-bottom: 4px; }
 .maintenance-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; margin: 0; padding: 14px 16px; background: var(--surface-muted); border-radius: 16px; }
 .maintenance-facts dt, .maintenance-system p { color: var(--muted); font-size: 13px; }
 .maintenance-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; font-size: 14px; }
@@ -768,20 +765,18 @@ select.control { overflow: hidden; }
 #maintenance .heading-icon svg { width: 17px; height: 17px; }
 #live-calibration .heading-icon { color: var(--warning); background: var(--warning-bg); }
 #service-info .heading-icon { color: var(--success); background: var(--success-bg); }
-#maintenance .maintenance-card p, #maintenance .maintenance-system a,
-#maintenance .maintenance-picker .field { font-size: 13px; }
+#maintenance .maintenance-card p, #maintenance .maintenance-system a { font-size: 13px; }
 #maintenance .maintenance-device { gap: 11px; }
 #maintenance .maintenance-system { padding-top: 6px; }
 #maintenance .maintenance-facts { gap: 10px 16px; padding: 12px 16px; }
 #maintenance .maintenance-facts dd { font-weight: 600; }
 #maintenance .toolset { flex-wrap: wrap; }
 #maintenance .maintenance-diagnostics { margin-block: 10px; }
-#maintenance .maintenance-picker { align-items: end; }
 #maintenance .maintenance-stack { gap: 16px; }
-#maintenance .maintenance-stack:has(> #management-options[hidden] + #service-info[hidden] + #data-info[hidden]) { display: none; }
+#maintenance .maintenance-stack:has(> #service-info[hidden] + #data-info[hidden]) { display: none; }
 @media (min-width: 961px) {
   #maintenance .maintenance-grid { grid-template-columns: minmax(0,1.33fr) minmax(0,1fr); }
-  #maintenance .maintenance-grid:has(#management-options[hidden] + #service-info[hidden] + #data-info[hidden]) { grid-template-columns: 1fr; }
+  #maintenance .maintenance-grid:has(#service-info[hidden] + #data-info[hidden]) { grid-template-columns: 1fr; }
   #maintenance #data-info { grid-template-columns: 1fr auto; align-items: center; }
   #data-info > :is(h2,p) { grid-column: 1 / -1; }
   #data-info #purge { grid-column: 2; grid-row: 3; }
@@ -790,16 +785,12 @@ select.control { overflow: hidden; }
   #maintenance :is(button,a,select,summary) { min-height: 34px !important; font-size: 13px; }
   #maintenance select { height: 36px; line-height: 34px; }
   #maintenance .button { padding: 5px 12px; }
-  #maintenance .maintenance-picker .pill { margin-bottom: 6px; }
 }
 @media (max-width: 960px) {
   #maintenance { --card-pad: 16px; }
   #maintenance .maintenance-grid { grid-template-columns: minmax(0,1fr); }
 }
 @media (max-width: 480px) {
-  #maintenance .maintenance-picker { grid-template-columns: minmax(0,1fr); gap: 6px; justify-items: start; }
-  #maintenance .maintenance-picker .field { width: 100%; }
-  #maintenance .maintenance-picker .pill { margin: 0; }
   #maintenance .diagnostic-events li { grid-template-columns: minmax(0,1fr); gap: 4px; }
 }
 
@@ -819,3 +810,13 @@ select.control { overflow: hidden; }
 @media (min-width: 1440px) and (min-height: 800px) {
   .print-grid { margin-inline: 12px; height: calc(100% - 16px); align-self: center; }
 }
+
+.queue-tiles { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 8px; }
+.queue-tiles:empty { display: none; }
+.queue-tiles button { display: grid; justify-items: start; justify-content: stretch; gap: 6px; padding: 12px; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.queue-tiles button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb,var(--accent) 35%,transparent); }
+.queue-tiles .pill { white-space: normal; font-size: 12px; }
+#other-summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+#inspected-name, #current-default { overflow-wrap: anywhere; font-size: 14px; }
+#maintenance-device .secondary-heading { flex-wrap: wrap; gap: 6px; }
+#maintenance-status:empty { display: none; }

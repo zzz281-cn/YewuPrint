@@ -4,9 +4,9 @@ import { chooseQueue, placement } from './print-state.js';
 
 const queues = [{ name: 'Epson' }, { name: 'Q5' }];
 const boot = { queues, driver_layout: true, default: null };
-test('use an explicit default only on initial load', () => {
+test('ignore explicit defaults on initial load', () => {
   assert.equal(chooseQueue(boot, undefined, true), null);
-  assert.equal(chooseQueue({ ...boot, default: 'Q5' }, undefined, true), 'Q5');
+  assert.equal(chooseQueue({ ...boot, default: 'Q5' }, undefined, true), null);
   assert.equal(chooseQueue({ ...boot, default: 'Q5' }, 'Epson', false), 'Epson');
 });
 test('a removed printer never redirects a document to the remaining one', () => {
