@@ -60,11 +60,7 @@ impl Job {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Settings {
-    pub shared: Vec<String>,
-    pub default: Option<String>,
-}
+pub use print_core::presets::Settings;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Data {

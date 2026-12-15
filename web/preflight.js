@@ -1,23 +1,11 @@
-import {cell} from './layout.js';
-import {placement} from './print-state.js';
-import {excess} from './planning.js';
+import {planPrint} from './planning.js';
 
 const mm = n => Number(n.toFixed(1));
 export const sizeText = p => mm(p.width)+' × '+mm(p.height)+' mm';
 export const edgeText = edges => edges.map((v,i)=>v?['左','上','右','下'][i]+v:'').filter(Boolean).join('、')+' mm';
 
 export function inspectPage(content,paper,options,slot=0,isPdf=true){
-  const area=cell(paper,options.nup,slot);
-  const rotate=options.auto_rotate && (content.width-content.height)*(area.printable_width-area.printable_height)<0;
-  const rotation=options.rotation+(rotate?90:0);
-  const {width:w,height:h}=content;
-  const [width,height]=rotation%180?[h,w]:[w,h];
-  const box=placement(area,width,height,options.scaling,options.offset_x,options.offset_y);
-  const edges=excess(area,box,width,height);
-  // Images have no reliable physical size. Trim and N-up intentionally change page geometry.
-  const mismatch=isPdf && !options.trim && options.nup===1 &&
-    Math.max(Math.abs(width-paper.width),Math.abs(height-paper.height))>2;
-  return {rotation,box,edges,mismatch};
+  return planPrint({kind:'inspect',paper,content:[content.width,content.height],options,slot,pdf:isPdf});
 }
 
 export async function checkFiles(files,paper,options,open,progress){

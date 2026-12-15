@@ -49,7 +49,9 @@ impl Enrollment {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 if entry.file_type().is_ok_and(|kind| kind.is_file())
-                    && name.to_str().is_some_and(valid_id)
+                    && name
+                        .to_str()
+                        .is_some_and(|s| valid_id(s.strip_prefix("claimed-").unwrap_or(s)))
                 {
                     let _ = fs::remove_file(entry.path());
                 }
@@ -127,7 +129,13 @@ impl Enrollment {
         if !matches!(attempt.state, Status::Waiting) || attempt.deadline < store::now() {
             return false;
         }
-        if fs::remove_file(self.directory.join(id)).is_err() {
+        // Keep the service-issued target available for a single UAC retry.
+        if fs::rename(
+            self.directory.join(id),
+            self.directory.join(format!("claimed-{id}")),
+        )
+        .is_err()
+        {
             return false;
         }
         attempt.deadline = store::now() + INSTALL_TIMEOUT;
@@ -141,6 +149,7 @@ impl Enrollment {
         if !matches!(attempt.state, Status::Installing) || attempt.deadline < store::now() {
             return None;
         }
+        let _ = fs::remove_file(self.directory.join(format!("claimed-{id}")));
         attempt.deadline = store::now() + 120;
         attempt.state = match completion.outcome {
             Outcome::Added => Status::Verifying,
@@ -200,6 +209,7 @@ mod tests {
         assert!(enrollment.claim(&token));
         assert!(!enrollment.claim(&token));
         assert!(!path.join(&token).exists());
+        assert!(path.join(format!("claimed-{token}")).is_file());
         enrollment
             .complete(
                 &token,

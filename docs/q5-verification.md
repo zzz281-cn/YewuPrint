@@ -6,14 +6,15 @@
 
 在本目录用已配置 Windows 链接器的 Rust 工具链运行 `cargo build --release --locked` 和 `cargo test --locked`。可执行文件的 `status` 命令只读取原队列端口、Q5 USB 设备及作业数量。
 
-使用 Windows GNU 目标构建时，可执行文件位于 `target\x86_64-pc-windows-gnu\release\print-hub-q5.exe`，将它作为安装脚本的 `-Executable` 参数。
+使用 Windows GNU 目标构建时，可执行文件位于 `target\x86_64-pc-windows-gnu\release\print-hub-q5.exe`，可用 `--exe` 指定这个文件。
 
 ## 注册与验证
 
-以下服务控制在管理员 PowerShell 7 中执行。安装脚本把二进制和日志目录放进 `%ProgramData%\PrintHubQ5Probe`，注册手动启动的验证服务。
+先用 `--check` 只读核对程序和目录。注册服务和发送控制命令需要管理员权限。Rust 工具把二进制和日志目录放进 `%ProgramData%\PrintHubQ5Probe`，注册手动启动的验证服务。
 
 ```powershell
-.\install-probe.ps1 -Executable .\target\release\print-hub-q5.exe
+.\target\release\yewu-tools.exe install-probe --check
+.\target\release\yewu-tools.exe install-probe
 ```
 
 1. 量出单张白色标签的宽、走纸长度和标签间隙，单位为毫米。用这三个值替换下面的示例，保持 Q5 已装纸、已开机，原队列现有作业已结束。

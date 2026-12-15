@@ -5,42 +5,70 @@
 mod enrollment_client;
 
 #[cfg(windows)]
+#[path = "support/printer_cim.rs"]
+mod printer_cim;
+#[cfg(windows)]
+#[path = "support/win.rs"]
+mod win;
+
+#[cfg(windows)]
 mod windows {
     use super::enrollment_client::{Completion, Outcome, Target, Ticket};
+    use super::{printer_cim, win};
     use std::{
-        ffi::OsString,
         fs,
         io::{self, BufRead, BufReader, Write},
         net::{SocketAddr, TcpStream},
-        os::windows::{ffi::OsStringExt, process::CommandExt},
-        path::PathBuf,
-        process::Command,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
-    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    use windows_sys::Win32::UI::Shell::{CSIDL_COMMON_APPDATA, IsUserAnAdmin};
 
     pub fn run() -> io::Result<()> {
         let uri = std::env::args().nth(1).unwrap_or_default();
-        let id = uri
-            .strip_prefix("printhub-add://")
-            .map(|raw| raw.trim_end_matches('/'))
-            .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .ok_or_else(|| io::Error::other("Invalid printer request"))?;
-        let root = std::env::current_exe()?
-            .parent()
-            .ok_or_else(|| io::Error::other("Missing installation path"))?
-            .to_owned();
-        let bytes = fs::read(root.join("printer-add").join(id))?;
+        let elevated = uri == "--retry";
+        let value = if elevated {
+            if unsafe { IsUserAnAdmin() } == 0 {
+                return Err(io::Error::other("需要管理员权限"));
+            }
+            std::env::args().nth(2).unwrap_or_default()
+        } else {
+            uri.strip_prefix("printhub-add://")
+                .unwrap_or_default()
+                .trim_end_matches('/')
+                .to_owned()
+        };
+        let id = value.as_str();
+        if id.len() != 32 || !id.bytes().all(|v| v.is_ascii_hexdigit()) {
+            return Err(io::Error::other("Invalid printer request"));
+        }
+        let root = win::folder(CSIDL_COMMON_APPDATA)?.join("PrintHub");
+        let dir = root.join("printer-add");
+        let ticket_path = if elevated {
+            dir.join(format!("claimed-{id}"))
+        } else {
+            dir.join(id)
+        };
+        let bytes = fs::read(&ticket_path)?;
         let ticket: Ticket = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        if ticket.expires < now || ticket.expires.saturating_sub(now) > 120 {
+        let grace = if elevated { 150 } else { 0 };
+        if ticket.expires.saturating_add(grace) < now || ticket.expires.saturating_sub(now) > 120 {
             return Err(io::Error::other("Expired printer request"));
         }
+        if elevated {
+            // Consume before invoking the provider, including failure cases.
+            fs::remove_file(ticket_path)?;
+            let rc = printer_cim::add(&ticket.target)
+                .err()
+                .map(|e| e.code().0)
+                .unwrap_or(0);
+            std::process::exit(rc)
+        }
         send(ticket.port, id, "claim", "")?;
-        let completion = install(&ticket.target).unwrap_or_else(|error| Completion {
+        let completion = install(id, &ticket.target).unwrap_or_else(|error| Completion {
             outcome: Outcome::Failed,
             message: error.to_string(),
         });
@@ -68,122 +96,42 @@ mod windows {
         Ok(())
     }
 
-    fn quoted(value: &str) -> String {
-        format!("'{}'", value.replace('\'', "''"))
+    fn permission_error(code: u32) -> bool {
+        matches!(code, 5 | 740 | 0x80070005 | 0x800702e4 | 0x80041003)
     }
 
-    fn install(target: &Target) -> io::Result<Completion> {
-        let action = match target {
-            Target::Ipp { url } => format!(r"PrintManagement\Add-Printer -IppURL {}", quoted(url)),
-            Target::Wsd { id } => {
-                format!(r"PrintManagement\Add-Printer -DeviceUUID {}", quoted(id))
+    fn install(id: &str, target: &Target) -> io::Result<Completion> {
+        let outcome = match printer_cim::add(target) {
+            Ok(()) => Outcome::Added,
+            Err(err)
+                if permission_error(err.code().0 as u32) && unsafe { IsUserAnAdmin() } == 0 =>
+            {
+                match win::elevate(&format!("--retry {id}")) {
+                    Ok(0) => Outcome::Added,
+                    Ok(code) => {
+                        return Err(io::Error::other(format!(
+                            "Windows 添加打印机失败 (0x{code:08X})"
+                        )));
+                    }
+                    Err(e) if e.raw_os_error() == Some(1223) => Outcome::Canceled,
+                    Err(e) => return Err(e),
+                }
             }
-            Target::Usb { name, port, driver } => format!(
-                r"PrintManagement\Add-Printer -Name {} -PortName {} -DriverName {}",
-                quoted(name),
-                quoted(port),
-                quoted(driver),
-            ),
+            Err(err) => return Err(io::Error::other(err.to_string())),
         };
-        let code = script(&format!(
-            r"$env:PSModulePath=Join-Path $PSHOME 'Modules'; Import-Module (Join-Path $PSHOME 'Modules\PrintManagement\PrintManagement.psd1') -ErrorAction Stop; {action}"
-        ));
-        let output = powershell(&format!("{code}\nexit (Invoke-PrinterStep)"))?;
-        let outcome = match output.status.code() {
-            Some(0) => Outcome::Added,
-            Some(122) => Outcome::Canceled,
-            _ => Outcome::Failed,
-        };
-        let message = String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(240)
-            .collect();
-        Ok(Completion { outcome, message })
+        Ok(Completion {
+            outcome,
+            message: String::new(),
+        })
     }
 
-    fn powershell(code: &str) -> io::Result<std::process::Output> {
-        let mut buf = [0u16; 32768];
-        let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        if len == 0 || len >= buf.len() {
-            return Err(io::Error::last_os_error());
+    #[test]
+    fn only_permission_errors_request_elevation() {
+        for code in [5, 740, 0x80070005, 0x80041003, 0x800702e4] {
+            assert!(permission_error(code))
         }
-        let powershell = PathBuf::from(OsString::from_wide(&buf[..len]))
-            .join("WindowsPowerShell/v1.0/powershell.exe");
-        Command::new(powershell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", code])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .output()
-    }
-
-    fn script(action: &str) -> String {
-        let action = quoted(&format!(
-            "$ErrorActionPreference='Stop'; {action} | Out-Null"
-        ));
-        format!(
-            r#"
-[Console]::OutputEncoding=[Text.Encoding]::UTF8
-function Invoke-PrinterStep {{
-$action={action}
-try {{ & ([ScriptBlock]::Create($action)); return 0 }}
-catch {{
-    $failure=$_
-    $denied=$failure.Exception -is [UnauthorizedAccessException] -or
-        $failure.Exception.HResult -in @(-2147024891,-2147024156) -or
-        $failure.CategoryInfo.Category -eq 'PermissionDenied' -or
-        $failure.FullyQualifiedErrorId -match '0x80070005|0x800702e4|AccessDenied'
-    if (!$denied) {{ [Console]::WriteLine($failure.Exception.Message); return 1 }}
-    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(
-        ('try {{ ' + $action + '; exit 0 }} catch {{ exit 1 }}')))
-    try {{
-        $child=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
-            '-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -Verb RunAs -WindowStyle Hidden -PassThru -Wait -ErrorAction Stop
-        return $child.ExitCode
-    }} catch {{
-        if ($_.Exception.NativeErrorCode -eq 1223 -or $_.Exception.InnerException.NativeErrorCode -eq 1223) {{ return 122 }}
-        [Console]::WriteLine($_.Exception.Message); return 1
-    }}
-}}
-}}"#
-        )
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn asks_for_elevation_only_after_a_permission_error() {
-            let action = script("Add-Printer -IppURL 'ipp://printer.local/ipp/print'");
-            let mut code = format!(
-                "{action}\nfunction Start-Process {{ $script:prompts++; [pscustomobject]@{{ExitCode=37}} }}\n"
-            );
-            for (mock, expected) in [
-                (
-                    "function Add-Printer { throw [InvalidOperationException]::new('test printer unavailable') }",
-                    1,
-                ),
-                ("function Add-Printer { }", 0),
-                (
-                    "function Add-Printer { throw [UnauthorizedAccessException]::new('test access denied') }",
-                    37,
-                ),
-            ] {
-                let prompts = i32::from(expected == 37);
-                code.push_str(&format!("{mock}\n$script:prompts=0\n$rc=Invoke-PrinterStep\nif ($rc -ne {expected} -or $script:prompts -ne {prompts}) {{throw 'unexpected outcome for {expected}'}}\n"));
-            }
-            code.push_str("[Console]::WriteLine('all outcomes checked'); exit 0");
-            let start = std::time::Instant::now();
-            let result = powershell(&code).unwrap();
-            let stdout = String::from_utf8_lossy(&result.stdout);
-            assert!(
-                result.status.success() && stdout.contains("all outcomes checked"),
-                "elapsed {:?}, {:?}, stdout {stdout}, stderr {}",
-                start.elapsed(),
-                result.status.code(),
-                String::from_utf8_lossy(&result.stderr)
-            );
+        for code in [0, 1223, 0x80041002, 0x80004005] {
+            assert!(!permission_error(code))
         }
     }
 }

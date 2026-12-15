@@ -711,21 +711,32 @@ async fn calibrate_q5(
 
 type Cache<T> = Arc<Mutex<std::collections::HashMap<String, DriverRead<T>>>>;
 enum DriverRead<T> {
-    Pending,
+    Pending(tokio::sync::watch::Receiver<Option<std::result::Result<T, String>>>),
     Ready(std::time::Instant, Duration, T),
 }
 impl Desk {
     pub(crate) async fn read_caps(&self, name: String) -> Api<printing::Capabilities> {
-        self.driver_read(self.reads.clone(), name.clone(), move || {
-            printing::capabilities(&name)
-        })
-        .await
+        let queue = name.clone();
+        let caps = Self::driver_read(
+            &self.drivers,
+            self.reads.clone(),
+            name.clone(),
+            Duration::from_secs(180),
+            move || printing::driver_caps(&queue),
+        )
+        .await?;
+        // Cache slow driver data, never a USB presence decision.
+        if crate::q5_usb::is_usb_port(&caps.port) {
+            return system(move || Ok(caps.with_presence(&name))).await;
+        }
+        Ok(caps)
     }
 
-    async fn driver_read<T: Clone + Send + 'static>(
-        &self,
+    async fn driver_read<T: Clone + Send + Sync + 'static>(
+        drivers: &Arc<Semaphore>,
         reads: Cache<T>,
         key: String,
+        timeout: Duration,
         read: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> Api<T> {
         let busy = || {
@@ -734,55 +745,66 @@ impl Desk {
                 "驱动正在响应，请稍后刷新。".into(),
             )
         };
-        let permit = {
+        let mut rx = {
             let mut entries = reads.lock().unwrap();
             match entries.get(&key) {
-                Some(DriverRead::Pending) => return Err(busy()),
                 Some(DriverRead::Ready(at, ttl, caps)) if at.elapsed() < *ttl => {
                     return Ok(caps.clone());
                 }
-                _ => {}
+                Some(DriverRead::Pending(receiver)) if receiver.has_changed().is_ok() => {
+                    receiver.clone()
+                }
+                _ => {
+                    let permit = drivers.clone().try_acquire_owned().map_err(|_| busy())?;
+                    entries.retain(|_, entry| match entry {
+                        DriverRead::Ready(at, ttl, _) => at.elapsed() < *ttl,
+                        DriverRead::Pending(rx) => rx.has_changed().is_ok(),
+                    });
+                    if entries.len() >= 64 {
+                        return Err(busy());
+                    }
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    entries.insert(key.clone(), DriverRead::Pending(rx.clone()));
+                    let cache = reads.clone();
+                    // A slow WSD driver must not tie up a second blocking thread
+                    // when another browser arrives or the first caller disconnects.
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        let started = std::time::Instant::now();
+                        let result = read().map_err(|e| e.to_string());
+                        let ttl = Duration::from_secs(if started.elapsed().as_secs() >= 5 {
+                            30
+                        } else {
+                            5
+                        });
+                        let mut entries = cache.lock().unwrap();
+                        match &result {
+                            Ok(value) => {
+                                entries.insert(
+                                    key,
+                                    DriverRead::Ready(
+                                        std::time::Instant::now(),
+                                        ttl,
+                                        value.clone(),
+                                    ),
+                                );
+                            }
+                            Err(_) => {
+                                entries.remove(&key);
+                            }
+                        }
+                        tx.send_replace(Some(result));
+                    });
+                    rx
+                }
             }
-            let permit = self
-                .drivers
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| busy())?;
-            entries.retain(
-                |_, entry| !matches!(entry,DriverRead::Ready(at,ttl,_) if at.elapsed()>=*ttl),
-            );
-            if entries.len() >= 64 {
-                return Err(busy());
-            }
-            entries.insert(key.clone(), DriverRead::Pending);
-            permit
         };
-        // Keep the permit and publish late results even if the HTTP caller times out.
-        let task = tokio::task::spawn_blocking(move || {
-            let _guard = permit;
-            let started = std::time::Instant::now();
-            let result = read();
-            let ttl = Duration::from_secs(if started.elapsed().as_secs() >= 5 {
-                30
-            } else {
-                5
-            });
-            let mut entries = reads.lock().unwrap();
-            if let Ok(caps) = &result {
-                entries.insert(
-                    key,
-                    DriverRead::Ready(std::time::Instant::now(), ttl, caps.clone()),
-                );
-            } else {
-                entries.remove(&key);
-            }
-            result
-        });
-        tokio::time::timeout(Duration::from_secs(9), task)
+        tokio::time::timeout(timeout, rx.changed())
             .await
             .map_err(|_| busy())?
-            .map_err(|_| busy())?
-            .map_err(Into::into)
+            .map_err(|_| busy())?;
+        let result = rx.borrow().clone().ok_or_else(busy)?;
+        result.map_err(bad)
     }
 }
 
@@ -795,9 +817,13 @@ async fn layout(
     known_queue(&desk, address, &name).await?;
     let key = serde_json::to_string(&(&name, &options)).map_err(|_| bad("纸张设置无效"))?;
     Ok(Json(
-        desk.driver_read(desk.layouts.clone(), key, move || {
-            printing::layout(&name, &options)
-        })
+        Desk::driver_read(
+            &desk.drivers,
+            desk.layouts.clone(),
+            key,
+            Duration::from_secs(9),
+            move || printing::layout(&name, &options),
+        )
         .await?,
     ))
 }
@@ -806,9 +832,34 @@ async fn capabilities(
     State(desk): State<Arc<Desk>>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     Path(name): Path<String>,
-) -> Api<Json<printing::Capabilities>> {
+    headers: HeaderMap,
+) -> Api<Response> {
     known_queue(&desk, address, &name).await?;
-    Ok(Json(desk.read_caps(name).await?))
+    let read = desk.read_caps(name);
+    if headers.get("prefer").is_some_and(|v| v == "respond-async") {
+        return poll_driver(read, Duration::from_secs(4)).await;
+    }
+    Ok(Json(read.await?).into_response())
+}
+
+// The blocking driver task belongs to the cache. Dropping a short HTTP wait
+// leaves the shared read running, including when the browser switches queues.
+async fn poll_driver<T: serde::Serialize>(
+    read: impl std::future::Future<Output = Api<T>>,
+    limit: Duration,
+) -> Api<Response> {
+    match tokio::time::timeout(limit, read).await {
+        Ok(result) => Ok(Json(result?).into_response()),
+        Err(_) => Ok((
+            StatusCode::ACCEPTED,
+            [
+                (header::RETRY_AFTER, "1"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            Json(json!({"pending":true})),
+        )
+            .into_response()),
+    }
 }
 
 fn view(job: Job) -> Value {
@@ -911,10 +962,12 @@ async fn submit(
     }
     let settings = config.ok_or_else(|| bad("缺少打印设置。"))?;
     let (filename, bytes) = uploaded.ok_or_else(|| bad("未选择文件。"))?;
-    if !(1..=99).contains(&settings.copies) || !request_id(&settings.request_id) {
+    if !request_id(&settings.request_id) {
         return Err(bad("份数或请求编号无效。"));
     }
-    settings.options.validate(&settings.printer)?;
+    settings
+        .options
+        .validate_submission(&settings.printer, settings.copies)?;
     if !bytes.starts_with(b"%PDF-")
         && !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         && !bytes.starts_with(b"\xff\xd8\xff")
@@ -922,6 +975,8 @@ async fn submit(
         return Err(bad("请选择 PDF、PNG 或 JPEG 文件。"));
     }
     known_queue(&desk, address, &settings.printer).await?;
+    let printer = settings.printer.clone();
+    system(move || printing::check_usb(&printer)).await?;
     let job = Job {
         id: store::token()?,
         owner: who,
@@ -985,6 +1040,7 @@ async fn job_action(
             }
             known_queue(&desk, address, &job.printer).await?;
             system(move || {
+                printing::check_usb(&job.printer)?;
                 let bytes = fs::read(desk.store.document(&job.id))?;
                 let next = Job {
                     id: store::token()?,
@@ -1018,6 +1074,9 @@ async fn job_action(
         }
         "pause" | "resume" | "cancel" => {
             system(move || {
+                if action == "resume" {
+                    printing::check_usb(&job.printer)?;
+                }
                 desk.store.change(&id, |row| {
                     row.status = match (action.as_str(), row.status) {
                         ("pause", Status::Queued) => Status::Held,
@@ -1054,16 +1113,9 @@ async fn save_settings(
 ) -> Api<Json<Settings>> {
     require_local_browser(address, &headers)?;
     let queues: Vec<Queue> = system(printing::list).await?;
-    config.shared.sort();
-    config.shared.dedup();
-    if config
-        .shared
-        .iter()
-        .chain(config.default.iter())
-        .any(|name| !queues.iter().any(|queue| &queue.name == name))
-    {
-        return Err(bad("设置包含已移除的 Windows 队列。"));
-    }
+    config
+        .normalize(&queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>())
+        .map_err(bad)?;
     Ok(Json(system(move || desk.store.set_settings(config)).await?))
 }
 
@@ -1111,6 +1163,67 @@ async fn save_share(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn polling_only_marks_a_pending_driver_as_accepted() {
+        let response = poll_driver(std::future::pending::<Api<u8>>(), Duration::from_millis(1))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        let ok = poll_driver(async { Ok(1u8) }, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let err = poll_driver(
+            async { Err::<u8, _>(bad("driver error")) },
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn slow_driver_survives_timeout_and_shares_one_read() {
+        let permits = Arc::new(Semaphore::new(1));
+        let cache: Cache<u8> = Default::default();
+        let (release, wait) = std::sync::mpsc::channel();
+        let first = Desk::driver_read(
+            &permits,
+            cache.clone(),
+            "wsd".into(),
+            Duration::from_millis(5),
+            move || {
+                wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok(42)
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(first.0, StatusCode::SERVICE_UNAVAILABLE);
+        let next = Desk::driver_read(
+            &permits,
+            cache.clone(),
+            "wsd".into(),
+            Duration::from_secs(2),
+            || panic!("duplicate driver call"),
+        );
+        let (answer, ()) = tokio::join!(biased;next,async{release.send(()).unwrap()});
+        assert_eq!(answer.unwrap(), 42);
+        assert_eq!(
+            Desk::driver_read(
+                &permits,
+                cache,
+                "wsd".into(),
+                Duration::from_secs(1),
+                || panic!("expected cache hit")
+            )
+            .await
+            .unwrap(),
+            42
+        );
+    }
 
     #[test]
     fn host_management_requires_a_local_same_origin_session() {

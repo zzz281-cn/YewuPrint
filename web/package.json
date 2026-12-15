@@ -3,13 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
+    "wasm": "node build-wasm.mjs",
+    "predev": "npm run wasm",
+    "pretest": "npm run wasm",
+    "prebuild": "npm run wasm",
+    "dev": "vite --configLoader native --host 127.0.0.1",
     "test": "node --test",
-    "build": "vite build --base=./",
-    "preview": "vite preview --host 127.0.0.1"
+    "build": "vite build --base=./ --configLoader native",
+    "preview": "vite preview --configLoader native --host 127.0.0.1"
   },
   "dependencies": {
-    "@noble/hashes": "1.8.0",
     "pdfjs-dist": "6.5.438",
     "qrcode-generator": "2.0.4"
   },

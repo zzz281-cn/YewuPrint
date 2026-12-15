@@ -1,3 +1,4 @@
+import {run} from './core.js';
 export function read(key,fallback=''){
   try{return localStorage.getItem('yewu:'+key)??fallback;}catch{return fallback;}
 }
@@ -15,15 +16,74 @@ export function mountTheme(){
   function apply(){
     const dark=menu.value==='system'?system.matches:menu.value==='dark';
     document.documentElement.dataset.theme=dark?'dark':'light';
-    document.querySelector('meta[name="theme-color"]').content=dark?'#161618':'#f5f5f7';
+    document.querySelector('meta[name="theme-color"]').content=dark?'#17192c':'#f8fafc';
   }
   menu.onchange=()=>{save('theme',menu.value);apply();};
   system.addEventListener('change',apply);
   apply();
 }
 
+export function confirmDialog({title='请确认',message='',okText='确认',cancelText='取消',danger=false}={}){
+  const dialog=document.querySelector('#confirm-dialog');
+  if(!dialog?.showModal)return Promise.resolve(globalThis.confirm?.(message)??false);
+  const titleEl=dialog.querySelector('#confirm-title');
+  const msgEl=dialog.querySelector('#confirm-message');
+  const inputWrap=dialog.querySelector('#confirm-input-wrap');
+  const okBtn=dialog.querySelector('#confirm-ok');
+  const cancelBtn=dialog.querySelector('#confirm-cancel');
+  titleEl.textContent=title;
+  msgEl.textContent=message;
+  msgEl.hidden=!message;
+  inputWrap.hidden=true;
+  okBtn.textContent=okText;
+  okBtn.className='button press '+(danger?'button-danger':'button-primary');
+  cancelBtn.textContent=cancelText;
+  dialog.returnValue='cancel';
+  return new Promise(resolve=>{
+    cancelBtn.onclick=()=>dialog.close('cancel');
+    dialog.onclose=()=>{cancelBtn.onclick=null;dialog.onclose=null;resolve(dialog.returnValue==='ok');};
+    dialog.showModal();
+  });
+}
+
+export function promptDialog({title='请输入',label='',message='',value='',placeholder='',okText='保存'}={}){
+  const dialog=document.querySelector('#confirm-dialog');
+  if(!dialog?.showModal)return Promise.resolve(globalThis.prompt?.(title,value)??null);
+  const titleEl=dialog.querySelector('#confirm-title');
+  const msgEl=dialog.querySelector('#confirm-message');
+  const inputWrap=dialog.querySelector('#confirm-input-wrap');
+  const inputLabel=dialog.querySelector('#confirm-input-label');
+  const input=dialog.querySelector('#confirm-input');
+  const okBtn=dialog.querySelector('#confirm-ok');
+  const cancelBtn=dialog.querySelector('#confirm-cancel');
+  titleEl.textContent=title;
+  msgEl.textContent=message;
+  msgEl.hidden=!message;
+  inputWrap.hidden=false;
+  inputLabel.textContent=label;
+  inputLabel.hidden=!label;
+  input.value=value;
+  input.placeholder=placeholder;
+  okBtn.textContent=okText;
+  okBtn.className='button button-primary press';
+  cancelBtn.textContent='取消';
+  dialog.returnValue='cancel';
+  return new Promise(resolve=>{
+    cancelBtn.onclick=()=>dialog.close('cancel');
+    dialog.onclose=()=>{
+      const ok=dialog.returnValue==='ok';
+      cancelBtn.onclick=null;dialog.onclose=null;
+      resolve(ok?input.value:null);
+    };
+    dialog.showModal();
+    input.focus();
+    input.select();
+  });
+}
+
+const notifications=(pending,items)=>run('reports',{kind:'notifications',watch:[...pending],items});
 export function completed(pending,jobs){
-  return jobs.filter(j=>pending.has(j.id)&&['handed_off','failed','uncertain','canceled'].includes(j.status));
+  return notifications(pending,jobs).indices.map(i=>jobs[i]);
 }
 
 export function mountAlerts(){
@@ -65,15 +125,11 @@ export function mountAlerts(){
     get waiting(){return pending.size>0;},
     watch(ids){for(const id of ids)pending.add(id);persist();},
     update(jobs){
-      const done=completed(pending,jobs);
-      for(const j of done)pending.delete(j.id);
-      // The endpoint returns only recent tasks. Do not poll forever for an expired receipt.
-      for(const id of pending)if(!jobs.some(j=>j.id===id))pending.delete(id);
+      const {pending:remaining,summary:counts}=notifications(pending,jobs);
+      pending.clear();
+      for(const id of remaining)pending.add(id);
       persist();
-      if(!done.length)return;
-      const counts=Object.entries({failed:'提交失败',uncertain:'输出待确认',handed_off:'已交给 Windows',canceled:'已请求取消'})
-        .map(([status,label])=>[done.filter(j=>j.status===status).length,label])
-        .filter(([n])=>n).map(([n,label])=>n+' 项'+label).join(' · ');
+      if(!counts)return;
       message(counts+'，查看任务');
       if(enabled()&&document.hidden){
         try{new Notification('页坞打印',{body:counts}).onclick=()=>{window.focus();location.hash='jobs';};}catch{}

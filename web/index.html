@@ -2,10 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="application-version" content="yewu-2.2.0">
+  <meta name="application-version" content="yewu-3.0.0">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#f5f5f7">
+  <meta name="theme-color" content="#f8fafc">
   <title>页坞打印</title>
   <link rel="icon" type="image/svg+xml" href="./yewu-print.svg?no-inline">
   <link rel="stylesheet" href="./style.css">
@@ -40,13 +40,29 @@
       <a class="press" href="#connect"><span data-icon="link"></span>局域网</a>
       <a class="press" href="#maintenance" id="maintenance-link" hidden><span data-icon="tools"></span>维护</a>
     </nav>
-    <div class="sidebar-footer"><label class="appearance">外观<select class="control press" id="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><div class="service-line"><span class="status-dot"></span><span id="service-mode">正在连接</span></div></div>
+    <div class="sidebar-footer">
+      <label class="appearance" for="theme">
+        <span>外观</span>
+        <span class="select-wrap theme-select">
+          <select class="control press" id="theme">
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+          <i data-icon="down"></i>
+        </span>
+      </label>
+      <div class="service-line" data-status="reconnecting">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="service-mode">正在连接</span>
+      </div>
+    </div>
   </aside>
 
   <div class="work-area" id="work-area">
   <main class="container workspace">
     <section data-view="print" aria-labelledby="print-title">
-      <h1 class="visually-hidden" id="print-title" tabindex="-1">打印工作台</h1>
+      <div class="page-intro print-intro"><h1 id="print-title" tabindex="-1">打印工作台</h1></div>
 
       <div class="segmented print-view-switch" role="group" aria-label="打印工作台视图">
         <button class="press" type="button" data-print-view="preview" aria-controls="print-preview" aria-pressed="true">预览</button>
@@ -56,100 +72,129 @@
         <section class="panel preview-panel" id="print-preview" aria-labelledby="preview-title">
           <div class="panel-heading">
             <div class="heading-group"><span class="heading-icon" data-icon="file"></span><h2 id="preview-title">文件预览</h2></div>
-            <div class="toolset"><button class="text-button press" id="templates" type="button" hidden>标签模板</button>
-            <button class="text-button press" id="pages-button" type="button" hidden>打印范围</button>
-            <button class="text-button press" id="edit-media" type="button" hidden>裁剪</button>
-            <span id="preview-kind" class="pill">示例文档</span></div>
+            <div class="toolset">
+              <button class="button-subtle press" id="templates" type="button" hidden><span data-icon="tag"></span><span>标签模板</span></button>
+              <button class="button-subtle press" id="pages-button" type="button" hidden><span data-icon="jobs"></span><span id="pages-button-label">打印范围</span></button>
+              <button class="button-subtle press" id="edit-media" type="button" hidden><span data-icon="crop"></span><span id="edit-media-label">裁剪</span></button>
+              <span id="preview-kind" class="pill">示例文档</span>
+            </div>
           </div>
+          <div class="upload-area" id="drop-zone">
+            <div class="file-row">
+              <div class="file-info">
+                <span class="file-tile" data-icon="upload"></span>
+                <div class="file-text"><strong id="filename">拖入一个或多个文件</strong><small id="file-meta">PDF、PNG 或 JPEG · 支持粘贴图片</small></div>
+              </div>
+              <button class="icon-button press" type="button" id="remove-file" aria-label="移除文件" data-icon="close" hidden></button>
+            </div>
+            <div class="upload-actions">
+              <input type="file" id="photo-input" accept="image/*" capture="environment" hidden>
+              <button class="button button-secondary press" type="button" id="camera"><span data-icon="camera"></span><span>拍照打印</span></button>
+              <button class="button button-primary press" type="button" id="pick-file">选择文件</button>
+            </div>
+            <input type="file" multiple id="file-input" accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg" hidden>
+          </div>
+          <p id="file-error" role="alert" class="field-error" hidden></p>
           <div class="preview-stage" id="preview-stage" aria-label="纸面预览">
-            <div class="stage-meta">
-              <div><span id="stage-format">A4 · 纵向</span><span id="stage-size">210 × 297 mm</span></div>
-              <span class="view-tools"><span class="select-wrap preview-zoom"><select id="preview-zoom" class="control press" aria-label="预览倍率">
-                <option value="1">适应窗口</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option><option value="3">300%</option>
-              </select><i data-icon="down"></i></span>
-              <button class="icon-button press" id="expand" aria-label="全屏预览" title="全屏预览" type="button" data-icon="expand"></button></span>
-            </div>
-            <div class="preview-actions" id="preview-actions" hidden>
-              <div class="segmented" aria-label="拖动方式">
-                <button type="button" id="pan-view" class="press" aria-pressed="true">移动视图</button>
-                <button type="button" id="move-print" class="press" aria-pressed="false">调整位置</button>
+            <div class="stage-toolbar">
+              <div class="stage-meta">
+                <span id="stage-format">A4 · 纵向</span>
+                <span id="stage-size">210 × 297 mm</span>
               </div>
-              <button type="button" class="text-button press" id="undo-position" disabled>撤销</button>
-              <button type="button" class="text-button press" id="center-print">居中</button>
-            </div>
-            <div class="sheet-viewport" id="sheet-viewport" tabindex="0" aria-label="纸面，可滚动查看放大的预览">
-            <div class="sheet-area" id="sheet-area">
-              <div class="sheet-frame" id="sheet-frame">
-                <div class="ruler ruler-width" aria-hidden="true"></div>
-                <div class="ruler ruler-length" aria-hidden="true"></div>
-                <div class="print-sheet" id="print-sheet">
-                  <canvas id="document-canvas" title="放大后拖动查看，切换到调整位置可移动打印内容" aria-label="文件纸面预览" hidden></canvas>
-                  <div class="sample-sheet" id="sample-office" aria-hidden="true">
-                    <div class="sample-masthead"><span>页坞打印</span><span>A4</span></div>
-                    <div class="sample-main">
-                      <strong>打印校准页</strong>
-                      <span>纸张尺寸与打印方向</span>
-                    </div>
-                    <div class="sample-guides">
-                      <div><span>方向</span><i></i></div>
-                      <div><span>边距</span><i></i></div>
-                      <div><span>缩放</span><i></i></div>
-                    </div>
-                    <div class="sample-footer"><span>校准样张</span><span>01</span></div>
-                  </div>
-                  <div class="sample-label" id="sample-label" aria-hidden="true" hidden>
-                    <div><strong>标签校准样张</strong><span id="sample-label-size">100 × 30 mm</span></div>
-                    <svg viewBox="0 0 100 27" aria-hidden="true">
-                      <path d="M1 0v27m4-27v27m4-27v27m5-27v27m6-27v27m5-27v27m8-27v27m5-27v27m5-27v27m6-27v27m6-27v27m6-27v27m5-27v27m7-27v27m4-27v27m7-27v27m6-27v27m6-27v27" fill="none" stroke="currentColor" stroke-width="2"/>
-                    </svg>
-                  </div>
+              <div class="preview-actions" id="preview-actions" hidden>
+                <div class="segmented" aria-label="拖动方式">
+                  <button type="button" id="pan-view" class="press" aria-pressed="true">移动视图</button>
+                  <button type="button" id="move-print" class="press" aria-pressed="false">调整位置</button>
                 </div>
-                <div class="sheet-gap" id="sheet-gap" aria-hidden="true" hidden></div>
+                <button type="button" class="button-subtle press" id="undo-position" disabled>撤销</button>
+                <button type="button" class="button-subtle press" id="center-print">居中</button>
               </div>
-              <p class="preview-message" id="preview-message" role="status" hidden></p>
+              <span class="view-tools">
+                <span class="select-wrap preview-zoom">
+                  <select id="preview-zoom" class="control press" aria-label="预览倍率">
+                    <option value="1">适应窗口</option>
+                    <option value="1.1">110%</option>
+                    <option value="1.25">125%</option>
+                    <option value="1.4">140%</option>
+                    <option value="1.5">150%</option>
+                    <option value="1.75">175%</option>
+                    <option value="2">200%</option>
+                    <option value="2.25">225%</option>
+                    <option value="2.5">250%</option>
+                    <option value="2.75">275%</option>
+                    <option value="3">300%</option>
+                  </select>
+                  <i data-icon="down"></i>
+                </span>
+                <button class="icon-button press" id="expand" aria-label="全屏预览" title="全屏预览" type="button" data-icon="expand"></button>
+              </span>
             </div>
+            <div class="sheet-viewport" id="sheet-viewport" tabindex="0" aria-label="纸面，滚轮缩放，拖动查看，双击适应窗口" title="滚轮缩放 · 拖动查看 · 双击适应窗口">
+              <div class="sheet-area" id="sheet-area">
+                <div class="sheet-frame" id="sheet-frame">
+                  <div class="ruler ruler-width" aria-hidden="true"></div>
+                  <div class="ruler ruler-length" aria-hidden="true"></div>
+                  <div class="print-sheet" id="print-sheet">
+                    <canvas id="document-canvas" title="放大后拖动查看，切换到调整位置可移动打印内容" aria-label="文件纸面预览" hidden></canvas>
+                    <div class="sample-sheet" id="sample-office" aria-hidden="true">
+                      <div class="sample-masthead"><span>页坞打印</span><span>A4</span></div>
+                      <div class="sample-main">
+                        <strong>打印校准页</strong>
+                        <span>纸张尺寸与打印方向</span>
+                      </div>
+                      <div class="sample-landscape"></div>
+                      <div class="sample-guides">
+                        <div><span>方向</span><i></i></div>
+                        <div><span>边距</span><i></i></div>
+                        <div><span>缩放</span><i></i></div>
+                      </div>
+                      <div class="sample-footer"><span>校准样张</span><span>01</span></div>
+                    </div>
+                    <div class="sample-label" id="sample-label" aria-hidden="true" hidden>
+                      <div><strong>标签校准样张</strong><span id="sample-label-size">100 × 30 mm</span></div>
+                      <svg viewBox="0 0 100 27" aria-hidden="true">
+                        <path d="M1 0v27m4-27v27m4-27v27m5-27v27m6-27v27m5-27v27m8-27v27m5-27v27m5-27v27m6-27v27m6-27v27m6-27v27m5-27v27m7-27v27m4-27v27m7-27v27m6-27v27m6-27v27" fill="none" stroke="currentColor" stroke-width="2"/>
+                      </svg>
+                    </div>
+                  </div>
+                  <div class="sheet-gap" id="sheet-gap" aria-hidden="true" hidden></div>
+                  <span id="feed-indicator" class="feed-indicator" hidden>走纸 ↓</span>
+                </div>
+                <p class="preview-message" id="preview-message" role="status" hidden></p>
+              </div>
             </div>
-            <div id="clip-warning" role="status" hidden><span></span><button type="button" id="fix-clip" class="press text-button">适应并居中</button></div>
+            <div id="clip-warning" role="status" hidden><span class="warn-text"></span><button type="button" id="fix-clip" class="press button-subtle">适应并居中</button></div>
             <div class="stage-controls" aria-label="预览页码">
-              <span id="feed-indicator" class="feed-indicator" hidden>走纸 ↓</span>
               <button id="prev-page" class="icon-button press" type="button" aria-label="上一页" data-icon="left" disabled></button>
               <output id="page-count">1 / 1</output>
               <button id="next-page" class="icon-button press" type="button" aria-label="下一页" data-icon="right" disabled></button>
             </div>
           </div>
           <div id="filmstrip" aria-label="文件缩略图" hidden></div>
-          <div class="upload-area" id="drop-zone">
-            <div class="file-info">
-              <span class="file-tile" data-icon="upload"></span>
-              <div class="file-text"><strong id="filename">拖入一个或多个文件</strong><small id="file-meta">PDF、PNG 或 JPEG · 支持粘贴图片</small></div>
-            </div>
-            <div class="upload-actions">
-              <input type="file" id="photo-input" accept="image/*" capture="environment" hidden>
-              <button class="text-button press" type="button" id="camera">拍照</button>
-              <button class="icon-button press" type="button" id="remove-file" aria-label="移除文件" data-icon="close" hidden></button>
-              <button class="button button-primary press" type="button" id="pick-file">选择文件</button>
-            </div>
-            <input type="file" multiple id="file-input" accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg" hidden>
-          </div>
-          <p id="file-error" role="alert" class="field-error" hidden></p>
         </section>
 
         <section class="panel settings-panel" aria-labelledby="settings-title">
+          <form id="settings-form" class="settings-form">
+          <div class="settings-body">
           <div class="panel-heading">
             <div class="heading-group"><span class="heading-icon" data-icon="sliders"></span><h2 id="settings-title">打印设置</h2></div>
-            <div class="toolset"><button id="open-presets" type="button" class="text-button press">常用方案</button>
-            <button id="reset-settings" class="text-button press" type="button">恢复默认</button></div>
+            <div class="toolset">
+              <button id="open-presets" type="button" class="button-subtle press">常用方案</button>
+              <button id="reset-settings" class="button-subtle press" type="button">恢复默认</button>
+            </div>
           </div>
-          <form id="settings-form" class="settings-form">
             <div class="settings-fields">
-            <label class="field device-field">
-              <span>打印机 <small id="queue-state"></small></span>
-              <span class="select-wrap select-device"><i data-icon="printer" id="device-icon"></i><select id="device-select" class="control press">
-                <option value="office">办公打印机 · IPP</option>
-                <option value="label">汉印 Q5 · USB</option>
-              </select><i data-icon="down"></i></span>
-            </label>
-              <label class="field media-field"><span>纸张</span><span class="select-wrap"><select id="media-select" class="control press"></select><i data-icon="down"></i></span></label>
+              <label class="field device-field">
+                <span class="field-head"><span>打印机</span><small id="queue-state" class="pill pill-compact"></small></span>
+                <span class="select-wrap select-device"><i data-icon="printer" id="device-icon"></i><select id="device-select" class="control press">
+                  <option value="office">办公打印机 · IPP</option>
+                  <option value="label">汉印 Q5 · USB</option>
+                </select><i data-icon="down"></i></span>
+              </label>
+              <label class="field media-field">
+                <span>纸张</span>
+                <span class="select-wrap"><select id="media-select" class="control press"></select><i data-icon="down"></i></span>
+              </label>
               <div id="custom-media" class="custom-media" hidden>
                 <label>卷宽（mm）<input id="media-width" class="control press" type="number" min="20" max="104" step="0.1" value="100"></label>
                 <label>走纸长（mm）<input id="media-length" class="control press" type="number" min="20" max="200" step="0.1" value="30"></label>
@@ -178,28 +223,42 @@
               <label class="field" id="duplex-field" hidden><span>单双面</span><span class="select-wrap"><select id="duplex" class="control press">
                 <option value="">驱动默认</option><option value="true">双面（长边）</option><option value="false">单面</option>
               </select><i data-icon="down"></i></span></label>
-              <fieldset class="position-fields">
-                <legend>位置微调（mm）</legend>
-                <div class="position-axes">
-                <div class="position-row">
-                  <label for="offset-x">左右</label>
-                  <div class="stepper">
-                    <button class="icon-button press" type="button" data-nudge="x" data-delta="-0.5" aria-label="向左移动 0.5 毫米">←</button>
-                    <input id="offset-x" class="press" type="number" min="-50" max="50" step="0.1" value="0">
-                    <button class="icon-button press" type="button" data-nudge="x" data-delta="0.5" aria-label="向右移动 0.5 毫米">→</button>
+              <details class="position-disclosure" id="position-disclosure">
+                <summary class="press">
+                  <span>位置微调（mm）</span>
+                  <span class="position-summary-meta">
+                    <span id="position-summary" class="pill pill-compact" data-tone="muted">居中</span>
+                    <i data-icon="down"></i>
+                  </span>
+                </summary>
+                <fieldset class="position-fields">
+                  <legend class="visually-hidden">位置微调（mm）</legend>
+                  <div class="position-header">
+                    <div class="position-actions">
+                      <button id="save-position" class="button-subtle press" type="button" title="保存为此打印机默认位置">存为默认</button>
+                      <button id="reset-position" class="button-subtle press" type="button">归零</button>
+                    </div>
                   </div>
-                </div>
-                <div class="position-row">
-                  <label for="offset-y">上下</label>
-                  <div class="stepper">
-                    <button class="icon-button press" type="button" data-nudge="y" data-delta="-0.5" aria-label="向上移动 0.5 毫米">↑</button>
-                    <input id="offset-y" class="press" type="number" min="-50" max="50" step="0.1" value="0">
-                    <button class="icon-button press" type="button" data-nudge="y" data-delta="0.5" aria-label="向下移动 0.5 毫米">↓</button>
+                  <div class="position-axes">
+                    <div class="position-row">
+                      <label for="offset-x">左右</label>
+                      <div class="stepper">
+                        <button class="icon-button press" type="button" data-nudge="x" data-delta="-0.5" aria-label="向左移动 0.5 毫米">←</button>
+                        <input id="offset-x" class="press" type="number" min="-50" max="50" step="0.1" value="0">
+                        <button class="icon-button press" type="button" data-nudge="x" data-delta="0.5" aria-label="向右移动 0.5 毫米">→</button>
+                      </div>
+                    </div>
+                    <div class="position-row">
+                      <label for="offset-y">上下</label>
+                      <div class="stepper">
+                        <button class="icon-button press" type="button" data-nudge="y" data-delta="-0.5" aria-label="向上移动 0.5 毫米">↑</button>
+                        <input id="offset-y" class="press" type="number" min="-50" max="50" step="0.1" value="0">
+                        <button class="icon-button press" type="button" data-nudge="y" data-delta="0.5" aria-label="向下移动 0.5 毫米">↓</button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-                </div>
-                <div class="position-actions"><button id="save-position" class="text-button press" type="button" title="保存为此打印机默认位置">存为默认</button><button id="reset-position" class="text-button press" type="button">归零</button></div>
-              </fieldset>
+                </fieldset>
+              </details>
               <div class="field copies-field">
                 <label for="copies" id="copies-label">份数</label>
                 <div class="stepper">
@@ -209,12 +268,20 @@
                 </div>
               </div>
             </div>
-            <div id="quick-presets" aria-label="快捷方案" hidden></div>
+            </div>
             <div class="submit-area">
               <div id="parameter-summary" class="muted"></div>
-              <div id="risk-note" role="status" hidden><span></span><button type="button" class="text-button press" id="adjust-risk">适应并居中</button></div>
+              <div id="risk-note" class="notice-banner" role="status" hidden>
+                <span class="notice-icon" data-icon="warning" aria-hidden="true"></span>
+                <span class="notice-text"></span>
+                <button type="button" class="button-subtle press" id="adjust-risk">适应并居中</button>
+              </div>
+              <div id="paper-notice" class="notice-banner" hidden role="alert">
+                <span class="notice-icon" data-icon="warning" aria-hidden="true"></span>
+                <span class="notice-text"></span>
+                <button id="accept-paper" type="button" class="press button-subtle">确认当前纸张</button>
+              </div>
               <button id="choose-printer" class="button button-primary press" type="button" hidden>选择打印机</button>
-              <div id="paper-notice" hidden role="alert"><span></span><button id="accept-paper" type="button" class="press text-button">确认当前纸张</button></div>
               <div id="summary-printer" class="muted"></div>
               <div class="job-summary"><span id="settings-summary">A4 · 1 份</span><span id="submit-state">正在连接</span></div>
               <p class="field-error submit-error" id="submit-error" role="alert" hidden></p>
@@ -228,10 +295,18 @@
     <section data-view="jobs" aria-labelledby="jobs-title" hidden>
       <div class="page-intro"><h1 id="jobs-title" tabindex="-1">打印任务</h1><p>按文件、打印机或日期查询任务和用纸量。</p></div>
       <div id="job-filters">
-        <button class="button button-secondary press" type="button" id="notify-mode" aria-pressed="false">桌面通知</button>
         <input class="control press" type="search" id="job-query" aria-label="搜索文件或打印机" placeholder="搜索文件或打印机">
-        <select class="control press" id="job-period" aria-label="时间范围"><option value="all">所有记录</option><option value="1">今天</option><option value="7">近 7 天</option><option value="30">近 30 天</option></select>
-        <button class="button button-secondary press" id="export-jobs">导出 CSV</button>
+        <span class="select-wrap filter-period">
+          <select class="control press" id="job-period" aria-label="时间范围">
+            <option value="all">所有记录</option>
+            <option value="1">今天</option>
+            <option value="7">近 7 天</option>
+            <option value="30">近 30 天</option>
+          </select>
+          <i data-icon="down"></i>
+        </span>
+        <button class="button button-secondary press" type="button" id="notify-mode" aria-pressed="false">桌面通知</button>
+        <button class="button button-secondary press" type="button" id="export-jobs">导出 CSV</button>
       </div>
       <div id="usage" class="panel" aria-live="polite"></div>
       <p class="muted" id="usage-note"></p>
@@ -279,19 +354,29 @@
         <p id="manage-help" class="device-note muted">添加或更换驱动请使用 Windows 的「打印机和扫描仪」。</p>
         <p class="field-error" id="device-error" role="alert" hidden></p>
       </div>
-      <p class="section-note" id="device-preview-note"><span class="status-dot"></span>以上是纸张和参数预览，实际队列将在服务连接后显示。</p>
+      <p class="section-note" id="device-preview-note"><span class="status-dot" aria-hidden="true"></span>以上是纸张和参数预览，实际队列将在服务连接后显示。</p>
     </section>
 
     <section data-view="connect" aria-labelledby="connect-title" hidden>
-      <div class="page-intro"><h1 id="connect-title" tabindex="-1">局域网</h1><p id="connect-description">选好要共享的打印机，同一网络的设备就能用网页打印。</p></div>
+      <div class="page-intro">
+        <div class="page-title-row">
+          <h1 id="connect-title" tabindex="-1">局域网</h1>
+          <span id="lan-mode-badge" class="pill" data-tone="muted">预览模式</span>
+        </div>
+        <p id="connect-description">选好要共享的打印机，同一网络的设备就能用网页打印。</p>
+      </div>
       <div class="panel secondary-panel connection-panel">
         <section class="access-card">
-        <div class="connection-row">
-          <span class="feature-icon" data-icon="link"></span>
-          <div><h2>网页地址</h2><input id="workspace-address" class="address-input press" aria-label="网页地址" readonly></div>
-          <button id="copy-address" type="button" class="button button-secondary press"><span data-icon="copy"></span>复制地址</button>
-        </div>
-        <img id="lan-code" width="168" height="168" hidden alt="扫码打开局域网工作台"><p class="muted" id="connection-note"></p></section>
+          <div class="access-head">
+            <h2>网页地址</h2>
+          </div>
+          <div class="address-bar">
+            <input id="workspace-address" class="address-input press" aria-label="网页地址" readonly>
+            <button id="copy-address" type="button" class="button button-secondary press"><span data-icon="copy"></span>复制地址</button>
+          </div>
+          <img id="lan-code" width="168" height="168" hidden alt="扫码打开局域网工作台">
+          <p class="muted" id="connection-note"></p>
+        </section>
         <section id="sharing-controls" class="sharing-controls" aria-labelledby="sharing-title" hidden>
           <div class="secondary-heading"><h2 id="sharing-title">共享打印机</h2><span id="sharing-state" class="pill"></span></div>
           <div id="share-choices" class="share-choices"></div>
@@ -300,25 +385,27 @@
           <p id="sharing-feedback" class="muted" role="status" hidden></p>
         </section>
         <details class="connection-options">
-        <summary class="press">在电脑上添加为系统打印机</summary>
-        <p id="ipp-empty" class="muted">共享打印机后，这里会显示它的 IPP 地址。</p>
-        <div class="segmented secondary-tabs" role="group" aria-label="选择操作系统">
-          <button class="press" type="button" data-os="windows" aria-pressed="true">Windows</button>
-          <button class="press" type="button" data-os="macos" aria-pressed="false">macOS</button>
-          <button class="press" type="button" data-os="linux" aria-pressed="false">Linux</button>
-        </div>
-        <p class="muted" id="os-guide"></p>
-        <div id="ipp-controls" class="ipp-controls" hidden>
-          <label class="field field-stack" for="ipp-device">共享打印机
-            <span class="select-wrap"><select class="control press" id="ipp-device"></select><i data-icon="down"></i></span>
-          </label>
-          <div class="connection-row">
-            <span class="feature-icon" data-icon="printer"></span>
-            <div><h3>IPP 地址</h3><input id="ipp-address" class="address-input press" aria-label="IPP 地址" readonly></div>
-            <button id="copy-ipp" class="button button-secondary press" type="button"><span data-icon="copy"></span>复制地址</button>
+          <summary class="press">在电脑上添加为系统打印机</summary>
+          <p id="ipp-empty" class="muted">共享打印机后，这里会显示它的 IPP 地址。</p>
+          <div class="segmented secondary-tabs" role="group" aria-label="选择操作系统">
+            <button class="press" type="button" data-os="windows" aria-pressed="true">Windows</button>
+            <button class="press" type="button" data-os="macos" aria-pressed="false">macOS</button>
+            <button class="press" type="button" data-os="linux" aria-pressed="false">Linux</button>
           </div>
-          <p class="muted" id="ipp-feedback" role="status"></p>
-        </div>
+          <p class="muted" id="os-guide"></p>
+          <div id="ipp-controls" class="ipp-controls" hidden>
+            <label class="field field-stack" for="ipp-device">共享打印机
+              <span class="select-wrap"><select class="control press" id="ipp-device"></select><i data-icon="down"></i></span>
+            </label>
+            <div class="ipp-address-block">
+              <h3>IPP 地址</h3>
+              <div class="address-bar">
+                <input id="ipp-address" class="address-input press" aria-label="IPP 地址" readonly>
+                <button id="copy-ipp" class="button button-secondary press" type="button"><span data-icon="copy"></span>复制地址</button>
+              </div>
+            </div>
+            <p class="muted" id="ipp-feedback" role="status"></p>
+          </div>
         </details>
       </div>
     </section>
@@ -329,71 +416,74 @@
         <p>选择一台打印机，查看状态和可用的维护功能。</p>
       </div>
       <div class="maintenance-grid">
-        <section class="panel secondary-panel maintenance-card" aria-labelledby="maintenance-device-title">
-          <div class="secondary-heading">
-            <h2 id="maintenance-device-title">设备检查</h2>
-            <button id="refresh-maintenance" class="button button-secondary press" type="button">刷新状态</button>
-          </div>
-          <p class="muted" id="maintenance-empty">连接 Windows 打印服务后，这里会显示已安装的设备。</p>
-          <div id="maintenance-device" class="maintenance-device" hidden>
-            <div class="maintenance-picker">
-              <label class="field field-stack" for="maintenance-printer">
-                <span id="maintenance-device-label">已安装的打印机</span>
-                <span class="select-wrap"><select id="maintenance-printer" class="control press"></select><i data-icon="down"></i></span>
-              </label>
-              <span id="maintenance-status" class="pill device-status" role="status"></span>
-            </div>
-            <dl id="maintenance-facts" class="maintenance-facts" hidden>
-              <div><dt>驱动默认纸型</dt><dd id="maintenance-paper"></dd></div>
-              <div><dt>连接端口</dt><dd id="maintenance-port"></dd></div>
-              <div><dt>彩色</dt><dd id="maintenance-color"></dd></div>
-              <div><dt>自动双面</dt><dd id="maintenance-duplex"></dd></div>
-            </dl>
-            <p class="muted" id="device-advice" role="status"></p>
-            <p id="maintenance-error" class="field-error" role="status" hidden></p>
-            <div class="maintenance-actions">
-              <button id="maintenance-test-page" class="button button-primary press" type="button" hidden>预览 A4 测试页</button>
-              <button id="maintenance-print" class="button button-secondary press" type="button">使用这台打印机</button>
-            </div>
-          </div>
-          <div class="maintenance-system">
-            <a class="press" href="ms-settings:printers">打开 Windows 打印机设置</a>
-            <p class="muted">清洁、喷嘴检查等功能由 Windows 打印首选项或厂商工具提供。</p>
-          </div>
-        </section>
         <div class="maintenance-stack">
-          <section class="panel secondary-panel maintenance-card" id="service-info" hidden>
-            <h2>软件更新</h2>
-            <p class="muted" id="version-info"></p>
-            <div class="toolset"><button class="text-button press" id="check-update" type="button">检查更新</button>
-            <a class="text-button press" target="_blank" rel="noopener noreferrer" href="https://github.com/zzz281-cn/YewuPrint/releases/latest">发布页</a>
+          <section class="panel secondary-panel maintenance-card" aria-labelledby="maintenance-device-title">
+            <div class="secondary-heading">
+              <h2 id="maintenance-device-title"><span aria-hidden="true" class="heading-icon" data-icon="tools"></span>设备检查</h2>
+              <button id="refresh-maintenance" class="button button-secondary press" type="button">刷新状态</button>
             </div>
-            <p class="muted" id="update-result" hidden></p>
-          </section>
-          <section id="data-info" class="panel secondary-panel maintenance-card" hidden>
-            <h2>数据管理</h2>
-            <p class="muted">已结束任务的原件从提交起保留约 24 小时。</p>
-            <div class="toolset">
-              <button class="text-button press" id="export-config">导出配置</button>
-              <button class="text-button press" id="import-config">导入配置</button>
-              <input id="config-file" type="file" accept=".json" hidden>
+            <p class="muted" id="maintenance-empty">连接 Windows 打印服务后，这里会显示已安装的设备。</p>
+            <div id="maintenance-device" class="maintenance-device" hidden>
+              <div class="maintenance-picker">
+                <label class="field field-stack" for="maintenance-printer">
+                  <span id="maintenance-device-label">已安装的打印机</span>
+                  <span class="select-wrap"><select id="maintenance-printer" class="control press"></select><i data-icon="down"></i></span>
+                </label>
+                <span id="maintenance-status" class="pill device-status" role="status"></span>
+              </div>
+              <dl id="maintenance-facts" class="maintenance-facts" hidden>
+                <div><dt>驱动默认纸型</dt><dd id="maintenance-paper"></dd></div>
+                <div><dt>连接端口</dt><dd id="maintenance-port"></dd></div>
+                <div><dt>彩色</dt><dd id="maintenance-color"></dd></div>
+                <div><dt>自动双面</dt><dd id="maintenance-duplex"></dd></div>
+              </dl>
+              <p class="muted" id="device-advice" role="status"></p>
+              <p id="maintenance-error" class="field-error" role="status" hidden></p>
+              <div class="maintenance-actions">
+                <button id="maintenance-test-page" class="button button-primary press" type="button" hidden>预览 A4 测试页</button>
+                <button id="maintenance-print" class="button button-secondary press" type="button">使用这台打印机</button>
+              </div>
             </div>
-            <p id="config-result" class="muted" role="status" hidden></p>
-            <p id="isolated-info" class="muted" role="status" hidden></p>
-            <button class="text-button press" id="purge" type="button">清除已结束任务原件</button>
-            <p class="muted" id="purge-result" hidden></p>
+            <div class="maintenance-system">
+              <a class="press" href="ms-settings:printers">打开 Windows 打印机设置</a>
+              <p class="muted">清洁、喷嘴检查等功能由 Windows 打印首选项或厂商工具提供。</p>
+            </div>
           </section>
+          <section id="live-calibration" class="panel secondary-panel maintenance-card" aria-labelledby="live-gap-title" hidden>
+            <h2 id="live-gap-title"><span aria-hidden="true" class="heading-icon" data-icon="tag"></span>标签间隙校准</h2>
+            <p class="muted">装好带间隙的标签卷，合盖并等队列空闲。校准会自动走纸。</p>
+            <button id="calibrate-q5" class="button button-primary press" type="button">开始校准</button>
+            <p id="calibrate-message" class="muted" role="status" hidden></p>
+          </section>
+        </div>
+        <div class="maintenance-stack">
           <section id="management-options" class="panel secondary-panel maintenance-card" aria-labelledby="default-printer-title" hidden>
-            <h2 id="default-printer-title">工作台默认打印机</h2>
+            <h2 id="default-printer-title"><span aria-hidden="true" class="heading-icon" data-icon="printer"></span>工作台默认打印机</h2>
             <p class="muted">优先使用指定设备。未指定时，此浏览器会记住上次选择。</p>
             <div class="select-wrap" id="management-default"><select id="default-printer" class="control press" aria-labelledby="default-printer-title"></select><i data-icon="down"></i></div>
             <p id="management-feedback" class="muted" role="status" hidden></p>
           </section>
-          <section id="live-calibration" class="panel secondary-panel maintenance-card" aria-labelledby="live-gap-title" hidden>
-            <h2 id="live-gap-title">标签间隙校准</h2>
-            <p class="muted">装好带间隙的标签卷，合盖并等队列空闲。校准会自动走纸。</p>
-            <button id="calibrate-q5" class="button button-primary press" type="button">开始校准</button>
-            <p id="calibrate-message" class="muted" role="status" hidden></p>
+          <section class="panel secondary-panel maintenance-card" id="service-info" hidden>
+            <h2><span aria-hidden="true" class="heading-icon" data-icon="upload"></span>软件更新</h2>
+            <p class="muted" id="version-info"></p>
+            <div class="toolset">
+              <button class="button-subtle press" id="check-update" type="button">检查更新</button>
+              <a class="button-subtle press" target="_blank" rel="noopener noreferrer" href="https://github.com/zzz281-cn/YewuPrint/releases/latest">发布页</a>
+            </div>
+            <p class="muted" id="update-result" hidden></p>
+          </section>
+          <section id="data-info" class="panel secondary-panel maintenance-card" hidden>
+            <h2><span aria-hidden="true" class="heading-icon" data-icon="jobs"></span>数据管理</h2>
+            <p class="muted">已结束任务的原件从提交起保留约 24 小时。</p>
+            <div class="toolset">
+              <button class="button-subtle press" id="export-config" type="button">导出配置</button>
+              <button class="button-subtle press" id="import-config" type="button">导入配置</button>
+              <input id="config-file" type="file" accept=".json" hidden>
+            </div>
+            <p id="config-result" class="muted" role="status" hidden></p>
+            <p id="isolated-info" class="muted" role="status" hidden></p>
+            <button class="text-button text-button-danger press" id="purge" type="button">清除已结束任务原件</button>
+            <p class="muted" id="purge-result" hidden></p>
           </section>
         </div>
       </div>
@@ -448,7 +538,7 @@
           </div>
           <section id="probe-calibration" class="panel secondary-panel calibration-panel" aria-labelledby="gap-title">
             <div class="secondary-heading">
-              <h2 id="gap-title">标签间隙校准</h2>
+              <h2 id="gap-title"><span aria-hidden="true" class="heading-icon" data-icon="tag"></span>标签间隙校准</h2>
               <span class="pill">汉印 Q5</span>
             </div>
             <p class="muted">换卷后可重新学习标签长度和间隙。校准时打印机会自动走纸。</p>
@@ -474,14 +564,19 @@
   </div>
   <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
   <dialog id="photo-tools" aria-label="图像与文档处理">
-    <div class="panel-heading"><h2 id="photo-title">裁剪</h2><button class="text-button press" id="photo-close">取消</button></div>
+    <div class="panel-heading">
+      <h2 id="photo-title">裁剪</h2>
+      <button class="icon-button press" id="photo-close" type="button" aria-label="关闭裁剪窗口" data-icon="close"></button>
+    </div>
     <div id="edit-stage"><canvas id="edit-canvas"></canvas></div>
     <p class="muted" id="photo-tip" role="status"></p>
-    <div class="toolset">
-      <button class="text-button press" id="photo-reset">原图</button>
-      <button class="text-button press" id="photo-auto">自动纠偏</button>
-      <button class="text-button press" id="photo-preview">查看效果</button>
-      <button class="button button-primary press" id="photo-use">应用</button>
+    <div class="dialog-footer">
+      <button class="button-subtle press" id="photo-reset" type="button">原图</button>
+      <div class="toolset">
+        <button class="button button-secondary press" id="photo-auto" type="button">自动纠偏</button>
+        <button class="button button-secondary press" id="photo-preview" type="button">查看效果</button>
+        <button class="button button-primary press" id="photo-use" type="button">应用</button>
+      </div>
     </div>
   </dialog>
   <aside id="job-toast" class="panel" role="status" hidden><a class="press" href="#jobs"></a><button type="button" class="press icon-button" data-icon="close" aria-label="关闭通知"></button></aside>
@@ -496,64 +591,127 @@
     <p id="check-progress" role="status"></p><form method="dialog"><button class="button button-secondary press">取消检查</button></form>
   </dialog>
   <dialog class="panel" id="preflight" aria-labelledby="check-title">
-    <form method="dialog"><h2 id="check-title">请核对打印效果</h2>
-      <p id="check-issues"></p><p class="muted" id="check-advice"></p>
+    <form method="dialog">
+      <div class="dialog-title-row">
+        <span class="dialog-warn-badge" data-icon="warning" aria-hidden="true"></span>
+        <div>
+          <h2 id="check-title">请核对打印效果</h2>
+          <p id="check-summary" class="muted"></p>
+        </div>
+      </div>
+      <div id="check-issues" class="issue-list"></div>
+      <p class="muted" id="check-advice"></p>
       <div class="dialog-actions">
         <button class="button button-secondary press" autofocus value="cancel">返回修改</button>
-        <button class="button button-secondary press" value="proceed">按当前设置打印</button>
+        <button class="button button-warning press" value="proceed">按当前设置打印</button>
         <button class="button button-primary press" value="fit" id="check-fit">适应并居中</button>
       </div>
     </form>
   </dialog>
-  <dialog id="batch-choice" aria-labelledby="choice-title">
+  <dialog id="batch-choice" class="panel" aria-labelledby="choice-title">
     <h2 id="choice-title">核对之前的打印任务</h2>
     <p id="choice-info"></p>
-    <form method="dialog" class="toolset"><button value="cancel" class="text-button press" autofocus>取消</button>
-    <button value="resume" class="button button-secondary press">回到原批次</button>
-    <button value="new" class="button button-primary press">作为新任务打印</button></form>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="button button-secondary press" autofocus>取消</button>
+      <button value="resume" class="button button-secondary press">回到原批次</button>
+      <button value="new" class="button button-primary press">作为新任务打印</button>
+    </form>
   </dialog>
-  <dialog id="print-tools" aria-labelledby="tool-title">
-    <div class="panel-heading"><h2 id="tool-title">打印范围</h2><button id="close-tools" class="text-button press">完成</button></div>
+  <dialog id="print-tools" class="panel" aria-labelledby="tool-title">
+    <div class="panel-heading">
+      <h2 id="tool-title">打印范围</h2>
+      <button id="close-tools-x" class="icon-button press" type="button" aria-label="关闭" data-icon="close"></button>
+    </div>
     <div id="page-tools">
       <p id="batch-info" class="muted"></p>
-      <div id="batch-bulk" class="toolset" hidden>
-        <input class="control press" id="bulk-range" placeholder="全部页" aria-label="统一页码">
-        <input class="control press" id="bulk-copies" placeholder="份数" min="1" max="99" type="number" aria-label="统一份数">
-        <button class="press text-button" id="bulk-apply">应用到全部</button>
+      <div id="batch-bulk" class="bulk-bar" hidden>
+        <label class="bulk-field">
+          <span>统一页码</span>
+          <input class="control press" id="bulk-range" placeholder="全部页" aria-label="统一页码">
+        </label>
+        <label class="bulk-field">
+          <span>统一份数</span>
+          <input class="control press" id="bulk-copies" placeholder="跟随主设置" min="1" max="99" type="number" aria-label="统一份数">
+        </label>
+        <button class="button button-secondary press" id="bulk-apply" type="button">应用到全部</button>
       </div>
-      <p class="muted batch-hint">点击文件切换预览。页码留空打印全部，份数留空跟随主设置。</p>
-      <p class="muted batch-hint" id="sort-tip">拖动缩略图排序，也可以使用上移和下移。</p><div id="batch-list"></div>
-      <div class="toolset"><button class="text-button press" id="current-only">仅当前页</button>
-      <button class="text-button press" id="odd-only">奇数页</button><button class="text-button press" id="even-only">偶数页</button>
-      <button class="text-button press" id="all-pages">全部页</button></div>
+      <p class="muted batch-hint">点击文件名切换预览；页码留空打印全部，份数留空跟随主设置。</p>
+      <p class="muted batch-hint" id="sort-tip">拖动缩略图排序，或点击右侧上下按钮调整顺序。</p>
+      <div id="batch-list"></div>
+      <div class="shortcut-bar" role="group" aria-label="快捷页码">
+        <button class="button-subtle press" id="current-only" type="button">仅当前页</button>
+        <button class="button-subtle press" id="odd-only" type="button">奇数页</button>
+        <button class="button-subtle press" id="even-only" type="button">偶数页</button>
+        <button class="button-subtle press" id="all-pages" type="button">全部页</button>
+      </div>
       <div class="layout-options">
-        <label>排版模式 <select id="print-profile" class="control press"><option value="auto">自动</option><option value="office">办公</option><option value="label">标签</option></select></label>
-        <label id="impose-label">每面页数 <select class="control press" id="nup"><option value="1">1 页</option><option value="2">2 页</option><option value="4">4 页</option></select></label>
-        <label><input class="press" id="auto-rotate" type="checkbox"> 自动旋转</label>
-        <label><input class="press" id="trim" type="checkbox"> 裁白边</label>
-        <label><input class="press" id="keep-layout" type="checkbox"> 换文件沿用排版</label>
+        <label class="layout-select">
+          <span>排版模式</span>
+          <span class="select-wrap">
+            <select id="print-profile" class="control press">
+              <option value="auto">自动</option>
+              <option value="office">办公</option>
+              <option value="label">标签</option>
+            </select>
+            <i data-icon="down"></i>
+          </span>
+        </label>
+        <label class="layout-select" id="impose-label">
+          <span>每面页数</span>
+          <span class="select-wrap">
+            <select class="control press" id="nup">
+              <option value="1">1 页</option>
+              <option value="2">2 页</option>
+              <option value="4">4 页</option>
+            </select>
+            <i data-icon="down"></i>
+          </span>
+        </label>
+        <label class="check-label"><input class="press" id="auto-rotate" type="checkbox"> 自动旋转</label>
+        <label class="check-label"><input class="press" id="trim" type="checkbox"> 裁白边</label>
+        <label class="check-label"><input class="press" id="keep-layout" type="checkbox"> 换文件沿用排版</label>
       </div>
       <p id="match-result" class="muted" role="status"></p>
-      <div class="toolset"><button class="button button-secondary press" id="trial">试打当前文件 · 1 页</button>
-        <button id="match-paper" class="text-button press">匹配纸张</button>
-        <button id="forget-trial" class="text-button press" hidden>清除试打回执</button>
-        <button id="forget-batch" class="text-button press" hidden>放弃旧批次</button>
-        <button id="retry-selected" class="text-button press" hidden>仅重试此文件</button>
-      </div>
     </div>
     <div id="preset-tools" hidden>
       <p class="muted" id="preset-queue"></p>
       <div id="preset-list"></div>
-      <div class="toolset"><input id="preset-name" class="control press" maxlength="36" placeholder="输入方案名称" aria-label="方案名称">
-      <button class="button button-primary press" id="preset-save">保存当前方案</button></div>
+      <div class="toolset preset-save-row">
+        <input id="preset-name" class="control press" maxlength="36" placeholder="输入方案名称" aria-label="方案名称">
+        <button class="button button-primary press" id="preset-save" type="button">保存当前方案</button>
+      </div>
       <p class="muted">保存这台打印机的纸张、方向、缩放、色彩、双面、排版和位置。新任务默认一份。</p>
     </div>
     <div id="template-tools" hidden>
       <p class="muted">选择常用尺寸，或保存当前尺寸、间隙与位置。</p>
       <div id="template-list"></div>
-      <button class="button button-secondary press" id="save-template">保存当前模板</button>
+      <button class="button button-secondary press" id="save-template" type="button">保存当前模板</button>
     </div>
-    <p id="tools-error" role="alert"></p>
+    <p id="tools-error" class="field-error" role="alert"></p>
+    <div class="dialog-footer" id="tools-footer">
+      <div class="toolset" id="page-footer-actions">
+        <button class="button button-secondary press" id="trial" type="button">试打当前文件 · 1 页</button>
+        <button id="match-paper" class="button-subtle press" type="button">匹配纸张</button>
+        <button id="forget-trial" class="button-subtle press" type="button" hidden>清除试打回执</button>
+        <button id="forget-batch" class="button-subtle text-button-danger press" type="button" hidden>放弃旧批次</button>
+        <button id="retry-selected" class="button-subtle press" type="button" hidden>仅重试此文件</button>
+      </div>
+      <button id="close-tools" class="button button-primary press" type="button">完成</button>
+    </div>
+  </dialog>
+  <dialog id="confirm-dialog" class="panel" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title">请确认</h2>
+      <p id="confirm-message" class="muted"></p>
+      <label id="confirm-input-wrap" class="field field-stack" hidden>
+        <span id="confirm-input-label">名称</span>
+        <input id="confirm-input" class="control press" maxlength="48">
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="button button-secondary press" id="confirm-cancel">取消</button>
+        <button value="ok" class="button button-primary press" id="confirm-ok">确认</button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

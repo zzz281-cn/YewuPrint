@@ -1,4 +1,5 @@
 use crate::document::{Document, Page};
+use print_core::Area;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Write},
@@ -41,94 +42,7 @@ pub struct Capabilities {
     pub supplies: Option<&'static str>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Options {
-    pub pages: Vec<u32>,
-    pub nup: u8,
-    pub auto_rotate: bool,
-    pub trim: bool,
-    pub trial: bool,
-    pub crop: Option<[f64; 4]>,
-    pub paper: Option<u16>,
-    pub landscape: Option<bool>,
-    pub color: Option<bool>,
-    pub duplex: Option<bool>,
-    pub width: Option<f64>,
-    pub height: Option<f64>,
-    pub rotation: u16,
-    pub scaling: Scaling,
-    pub gap: Option<f64>,
-    pub offset_x: f64,
-    pub offset_y: f64,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scaling {
-    #[default]
-    Fit,
-    Actual,
-    Fill,
-}
-
-impl Options {
-    fn indices(&self, count: u32) -> io::Result<Vec<u32>> {
-        if self.pages.is_empty() {
-            return Ok((0..count).collect());
-        }
-        if self.pages.len() > 200
-            || self.pages.iter().any(|&n| n == 0 || n > count)
-            || self.pages.windows(2).any(|w| w[0] >= w[1])
-        {
-            return Err(io::Error::other("页码超出范围或重复。"));
-        }
-        Ok(self.pages.iter().map(|n| n - 1).collect())
-    }
-    pub fn validate(&self, _queue: &str) -> io::Result<()> {
-        if self.crop.is_some_and(|[x, y, w, h]| {
-            !(x >= 0.
-                && y >= 0.
-                && w >= 0.01
-                && h >= 0.01
-                && x + w <= 1.000001
-                && y + h <= 1.000001)
-        }) {
-            return Err(io::Error::other("裁剪区域超出页面。"));
-        }
-        if !matches!(self.nup, 0 | 1 | 2 | 4)
-            || (self.nup > 1 && (!matches!(self.scaling, Scaling::Fit) || self.width.is_some()))
-        {
-            return Err(io::Error::other(
-                "合并排版仅支持办公纸张、适应纸张和每面 2 或 4 页。",
-            ));
-        }
-        if !matches!(self.rotation, 0 | 90 | 180 | 270)
-            || !matches!((self.width, self.height), (None, None) | (Some(_), Some(_)))
-            || [self.width, self.height]
-                .into_iter()
-                .flatten()
-                .any(|x| !(12.0..=420.0).contains(&x))
-        {
-            return Err(io::Error::other("纸张尺寸或内容旋转无效。"));
-        }
-        if [self.offset_x, self.offset_y]
-            .iter()
-            .any(|mm| !(-50.0..=50.0).contains(mm))
-        {
-            return Err(io::Error::other("位置偏移必须在 −50 到 50 mm 之间。"));
-        }
-        if let Some(gap) = self.gap {
-            if self.width.is_none() {
-                return Err(io::Error::other("手动间隙仅适用于汉印 Q5 的自定义标签。"));
-            }
-            if !(0.0..=25.4).contains(&gap) {
-                return Err(io::Error::other("标签间隙必须在 0 到 25.4 mm 之间。"));
-            }
-        }
-        Ok(())
-    }
-}
+pub use print_core::{Scale as Scaling, options::Options};
 
 struct Printer {
     handle: PRINTER_HANDLE,
@@ -438,18 +352,79 @@ pub fn list() -> io::Result<Vec<Queue>> {
     Ok(queues)
 }
 
+// USBPRINT instance IDs end in an exact Windows port name. Never infer
+// presence from another port with the same driver or from the queue alone.
+fn port_problem(port: &str, known: &[String], present: &[String]) -> Option<&'static str> {
+    let matches = |id: &&String| {
+        id.rsplit_once('&')
+            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(port))
+    };
+    let mut active = present.iter().filter(matches);
+    match active.next() {
+        Some(id)
+            if active.next().is_none()
+                && known
+                    .iter()
+                    .filter(matches)
+                    .all(|old| old.eq_ignore_ascii_case(id)) =>
+        {
+            None
+        }
+        None if known.iter().any(|id| matches(&id)) => Some("USB 未连接"),
+        _ => Some("USB 连接待确认"),
+    }
+}
+fn usb_problem(name: &str, port: &str, q5: bool) -> Option<&'static str> {
+    use crate::q5_usb;
+    if !q5_usb::is_usb_port(port) {
+        return None;
+    }
+    if q5 {
+        return match q5_usb::Printer::named(name).and_then(|p| p.binding()) {
+            Ok(b) if !b.present => Some("USB 未连接"),
+            Ok(b) if !b.can_submit() => Some("USB 队列不可用"),
+            Ok(_) => None,
+            Err(_) => Some("USB 连接待确认"),
+        };
+    }
+    match (
+        q5_usb::usb_printer_ids(false),
+        q5_usb::usb_printer_ids(true),
+    ) {
+        (Ok(known), Ok(present)) => port_problem(port, &known, &present),
+        _ => Some("USB 连接待确认"),
+    }
+}
+
+pub fn check_usb(name: &str) -> io::Result<()> {
+    let link = queue_link(name)?;
+    if let Some(reason) = usb_problem(name, &link.port, link.is_q5()) {
+        return Err(io::Error::other(reason));
+    }
+    Ok(())
+}
+
+impl Capabilities {
+    pub fn with_presence(mut self, name: &str) -> Self {
+        if let Some(problem) = usb_problem(name, &self.port, self.manual_gap) {
+            self.reason = Some(problem.into());
+            self.offline = true;
+        }
+        self
+    }
+}
+
 pub fn capabilities(name: &str) -> io::Result<Capabilities> {
+    Ok(driver_caps(name)?.with_presence(name))
+}
+
+pub fn driver_caps(name: &str) -> io::Result<Capabilities> {
     let printer = Printer::open(name)?;
     let link = printer.link()?;
     let manual_gap = link.is_q5();
-    let mut reason = link.reason();
+    let reason = link.reason();
+    let offline = reason.is_some();
     let port = link.port;
-    let mut offline = reason.is_some();
-    if manual_gap {
-        offline |= crate::q5_usb::Printer::named(name)
-            .and_then(|p| p.binding())
-            .is_ok_and(|b| !b.can_submit());
-    }
     let port_wide = wide(&port);
     let (mode, _) = printer.devmode(&Options::default(), 1)?;
     let info = unsafe { &*mode.as_ptr().cast::<DEVMODEW>() };
@@ -507,9 +482,7 @@ pub fn capabilities(name: &str) -> io::Result<Capabilities> {
         } else {
             None
         },
-        reason: reason
-            .take()
-            .or_else(|| offline.then(|| "USB 未连接".into())),
+        reason,
     })
 }
 
@@ -564,12 +537,11 @@ fn usage(
     size: (f64, f64),
     label: bool,
 ) -> Usage {
-    let faces = (pages as u32).div_ceil(u32::from(options.nup.max(1)));
-    let count = u32::from(copies);
+    let [pages, sides, sheets] = print_core::counts(pages as u32, options.nup, copies, duplex);
     Usage {
-        pages: pages as u32 * count,
-        sides: faces * count,
-        sheets: faces.div_ceil(if duplex { 2 } else { 1 }) * count,
+        pages,
+        sides,
+        sheets,
         duplex,
         width: size.0,
         height: size.1,
@@ -586,6 +558,7 @@ pub fn deliver(
     started: impl FnOnce(u32) -> io::Result<()>,
 ) -> io::Result<(u32, Usage)> {
     options.validate(name)?;
+    check_usb(name)?;
     if let (Some(width), Some(height)) = (options.width, options.height) {
         if queue_link(name)?.is_q5() {
             let stats = usage(
@@ -684,15 +657,7 @@ fn q5_label(
     height: f64,
     started: impl FnOnce(u32) -> io::Result<()>,
 ) -> io::Result<u32> {
-    if width > 104.0
-        || height > 200.0
-        || options.duplex == Some(true)
-        || options.color == Some(true)
-    {
-        return Err(io::Error::other(
-            "Q5 自定义标签支持最大 104 × 200 mm 的黑白单面打印。",
-        ));
-    }
+    options.validate_q5(width, height)?;
     let printer = crate::q5_usb::Printer::named(name)?;
     // The USB binding identifies the original Q5 queue. Windows still owns spooling and USB delivery.
     let binding = printer.binding()?;
@@ -730,16 +695,16 @@ fn write_q5_page(
 ) -> io::Result<()> {
     let (bitmap, width_mm, height_mm) = prepared(page, options, width, height);
     let (dots_x, dots_y) = ((width * 8.0).round() as u32, (height * 8.0).round() as u32);
-    let (base_x, base_y) = (width_mm * 8.0, height_mm * 8.0);
-    let scale = placement(
-        options.scaling,
-        f64::from(dots_x) / base_x,
-        f64::from(dots_y) / base_y,
+    let p = place(
+        Area::full([f64::from(dots_x) / 8., f64::from(dots_y) / 8.]),
+        width_mm,
+        height_mm,
+        options,
     )?;
-    let (image_x, image_y) = (base_x * scale, base_y * scale);
+    let (image_x, image_y) = (width_mm * 8. * p.scale, height_mm * 8. * p.scale);
     let (left, top) = (
-        (f64::from(dots_x) - image_x) / 2.0 + options.offset_x * 8.0,
-        (f64::from(dots_y) - image_y) / 2.0 + options.offset_y * 8.0,
+        p.center[0] * 8. - image_x / 2.,
+        p.center[1] * 8. - image_y / 2.,
     );
     let row = dots_x.div_ceil(8) as usize;
     write!(raw, "CLS\r\nBITMAP 0,0,{row},{dots_y},0,")?;
@@ -773,43 +738,27 @@ fn write_q5_page(
 
 fn prepared(mut page: Page, options: &Options, w: f64, h: f64) -> (image::RgbaImage, f64, f64) {
     if let Some([left, top, width, height]) = options.crop {
-        let bounds = |start: f64, len: f64, size: u32| {
-            let a = ((start * f64::from(size)).round() as u32).min(size - 1);
-            let b = (((start + len) * f64::from(size)).round() as u32).clamp(a + 1, size);
-            (a, b - a)
-        };
-        let (x, w) = bounds(left, width, page.pixels.width());
-        let (y, h) = bounds(top, height, page.pixels.height());
+        let (x, w) = print_core::crop(left, width, page.pixels.width());
+        let (y, h) = print_core::crop(top, height, page.pixels.height());
         page.width_mm *= width;
         page.height_mm *= height;
         page.pixels = image::imageops::crop_imm(&page.pixels, x, y, w, h).to_image();
     }
     if options.trim {
         let (width, height) = page.pixels.dimensions();
-        let (mut x0, mut y0, mut x1, mut y1) = (width, height, 0, 0);
-        for (x, y, p) in page.pixels.enumerate_pixels() {
-            if p[3] > 16 && p.0[..3].iter().any(|&c| c < 246) {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x + 1);
-                y1 = y1.max(y + 1);
-            }
-        }
-        if x1 > x0 && y1 > y0 {
-            let pad = width.min(height).div_ceil(100);
-            x0 = x0.saturating_sub(pad);
-            y0 = y0.saturating_sub(pad);
-            let cw = (x1 + pad).min(width) - x0;
-            let ch = (y1 + pad).min(height) - y0;
+        if let Some([x0, y0, cw, ch]) = print_core::image::trim(page.pixels.as_raw(), width, height)
+        {
             page.width_mm *= f64::from(cw) / f64::from(width);
             page.height_mm *= f64::from(ch) / f64::from(height);
             page.pixels = image::imageops::crop_imm(&page.pixels, x0, y0, cw, ch).to_image();
         }
     }
-    let mut angle = options.rotation;
-    if options.auto_rotate && (w - h) * (page.width_mm - page.height_mm) < 0.0 {
-        angle = (angle + 90) % 360;
-    }
+    let angle = print_core::angle(
+        options.rotation,
+        options.auto_rotate,
+        [w, h],
+        [page.width_mm, page.height_mm],
+    );
     rotated(page, angle)
 }
 
@@ -828,16 +777,13 @@ fn rotated(page: Page, rotation: u16) -> (image::RgbaImage, f64, f64) {
     (bitmap, width, height)
 }
 
-fn placement(scaling: Scaling, x: f64, y: f64) -> io::Result<f64> {
-    let scale = match scaling {
-        Scaling::Actual => 1.0,
-        Scaling::Fit => x.min(y),
-        Scaling::Fill => x.max(y),
-    };
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(io::Error::other("设备未返回有效的可打印区域。"));
-    }
-    Ok(scale)
+fn place(area: Area, w: f64, h: f64, options: &Options) -> io::Result<print_core::Placement> {
+    area.place(
+        [w, h],
+        options.scaling,
+        [options.offset_x, options.offset_y],
+    )
+    .ok_or_else(|| io::Error::other("设备未返回有效的可打印区域。"))
 }
 
 pub fn cancel(name: &str, id: u32, title: &str) -> io::Result<()> {
@@ -903,36 +849,27 @@ impl Device {
     fn paint(&self, page: Page, options: &Options, slot: usize) -> io::Result<()> {
         let dpi_x = f64::from(self.cap(LOGPIXELSX).max(1));
         let dpi_y = f64::from(self.cap(LOGPIXELSY).max(1));
-        let printable_x = f64::from(self.cap(HORZRES));
-        let printable_y = f64::from(self.cap(VERTRES));
-        let (cols, rows) = match options.nup {
-            4 => (2, 2),
-            2 if printable_x / dpi_x > printable_y / dpi_y => (2, 1),
-            2 => (1, 2),
-            _ => (1, 1),
-        };
-        let printable_x = printable_x / cols as f64;
-        let printable_y = printable_y / rows as f64;
-        let (bitmap, width_mm, height_mm) =
-            prepared(page, options, printable_x / dpi_x, printable_y / dpi_y);
-        let base_w = width_mm / 25.4 * dpi_x;
-        let base_h = height_mm / 25.4 * dpi_y;
-        let scale = placement(options.scaling, printable_x / base_w, printable_y / base_h)?;
-        let (width, height) = (
-            (base_w * scale).round().max(1.0),
-            (base_h * scale).round().max(1.0),
-        );
-        let (center_x, center_y) = if matches!(options.scaling, Scaling::Actual) {
-            (
-                f64::from(self.cap(PHYSICALWIDTH)) / 2.0 - f64::from(self.cap(PHYSICALOFFSETX)),
-                f64::from(self.cap(PHYSICALHEIGHT)) / 2.0 - f64::from(self.cap(PHYSICALOFFSETY)),
-            )
-        } else {
-            (
-                printable_x * ((slot % cols) as f64 + 0.5),
-                printable_y * ((slot / cols) as f64 + 0.5),
-            )
-        };
+        let (sw, sh) = self.physical_mm();
+        let origin = [
+            f64::from(self.cap(PHYSICALOFFSETX)) * 25.4 / dpi_x,
+            f64::from(self.cap(PHYSICALOFFSETY)) * 25.4 / dpi_y,
+        ];
+        let size = [
+            f64::from(self.cap(HORZRES)) * 25.4 / dpi_x,
+            f64::from(self.cap(VERTRES)) * 25.4 / dpi_y,
+        ];
+        let area = Area {
+            sheet: [sw, sh],
+            origin,
+            size,
+        }
+        .cell(options.nup, slot);
+        let (bitmap, w, h) = prepared(page, options, area.size[0], area.size[1]);
+        let p = place(area, w, h, options)?;
+        let width = (w * p.scale * dpi_x / 25.4).round().max(1.);
+        let height = (h * p.scale * dpi_y / 25.4).round().max(1.);
+        let center_x = (p.center[0] - origin[0]) * dpi_x / 25.4;
+        let center_y = (p.center[1] - origin[1]) * dpi_y / 25.4;
         let (bw, bh) = (bitmap.width() as i32, bitmap.height() as i32);
         let mut bytes = bitmap.into_raw();
         for pixel in bytes.chunks_exact_mut(4) {
@@ -961,8 +898,8 @@ impl Device {
         let result = unsafe {
             StretchDIBits(
                 self.0,
-                (center_x - width / 2.0 + options.offset_x / 25.4 * dpi_x).round() as i32,
-                (center_y - height / 2.0 + options.offset_y / 25.4 * dpi_y).round() as i32,
+                (center_x - width / 2.0).round() as i32,
+                (center_y - height / 2.0).round() as i32,
                 width as i32,
                 height as i32,
                 0,
@@ -1022,6 +959,29 @@ fn win_error(action: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn usb_presence_is_specific_to_the_bound_port() {
+        let original = "USBPRINT\\EPSON\\1&USB002".to_string();
+        let other = "USBPRINT\\EPSON\\2&USB001".to_string();
+        let known = vec![original.clone(), other.clone()];
+        assert_eq!(
+            super::port_problem("USB002", &known, &[other]),
+            Some("USB 未连接")
+        );
+        assert_eq!(
+            super::port_problem("usb002", &known, std::slice::from_ref(&original)),
+            None
+        );
+        assert_eq!(
+            super::port_problem("USB002", &known, &["other&USB002".into()]),
+            Some("USB 连接待确认")
+        );
+        assert_eq!(
+            super::port_problem("USB02", &known, &[]),
+            Some("USB 连接待确认")
+        );
+        assert_eq!(super::usb_problem("network", "WSD-123", false), None);
+    }
     use super::*;
 
     #[test]

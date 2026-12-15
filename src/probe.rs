@@ -1,4 +1,5 @@
 use crate::printer::Printer;
+use print_core::probe::Operation;
 use std::{
     ffi::OsStr,
     fmt,
@@ -77,19 +78,13 @@ pub fn submit(
     command: Command,
     log: &mut impl Write,
 ) -> io::Result<()> {
-    let (prefix, description, inspection) = match command {
-        Command::PrintSample => ("Q5", "RAW job", "confirm actual paper output"),
-        Command::CalibrateGap => (
-            "Q5-CAL",
-            "gap calibration job",
-            "check feed off the printer",
-        ),
-        Command::VerifyCalibration => (
-            "Q5-CAL-CHECK",
-            "calibration test job",
-            "confirm the test label alignment",
-        ),
+    let (op, inspection) = match command {
+        Command::PrintSample => (Operation::Sample, "confirm actual paper output"),
+        Command::CalibrateGap => (Operation::Calibration, "check feed off the printer"),
+        Command::VerifyCalibration => (Operation::Check, "confirm the test label alignment"),
     };
+    let prefix = op.prefix();
+    let description = op.job();
     let reference = format!("{prefix}-{}", timestamp_ms());
     let payload = command.payload(label, &reference)?;
     let printer = Printer::open()?;
@@ -145,13 +140,9 @@ pub fn acknowledge(path: &Path, log: &mut impl Write) -> io::Result<()> {
             "Windows is still handling the probe. Keep the receipt pending",
         ));
     }
-    let review = if reference.starts_with("Q5-CAL-CHECK-") {
-        "operator reviewed calibration test outcome"
-    } else if reference.starts_with("Q5-CAL-") {
-        "operator reviewed gap calibration outcome"
-    } else {
-        "operator reviewed paper outcome"
-    };
+    let review = Operation::reference(reference)
+        .ok_or_else(|| io::Error::other("Invalid probe reference"))?
+        .review();
     event(log, format_args!("{reference}: {review}"))?;
     fs::remove_file(path)
 }

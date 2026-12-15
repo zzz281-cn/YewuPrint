@@ -1,11 +1,22 @@
+[workspace]
+members = ["print-core"]
+default-members = [".", "print-core"]
+resolver = "3"
+
 [package]
 name = "print-hub-q5"
-version = "2.2.0"
+version = "3.0.0"
 edition = "2024"
 publish = false
 default-run = "print-hub"
 
 [target.'cfg(windows)'.dependencies]
+print-core = { path = "print-core" }
+anyhow = "1"
+windows-registry = "0.6"
+sha2 = "0.10"
+zip = { version = "7.4", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
 axum = { version = "0.8", features = ["multipart"] }
 getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
@@ -15,7 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 tower-http = { version = "0.6", features = ["fs"] }
-windows = { version = "0.62", features = ["Data_Pdf", "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT"] }
+windows = { version = "0.62", features = ["Data_Pdf", "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT", "Win32_System_Com", "Win32_NetworkManagement_WindowsFirewall", "Win32_System_Wmi", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Rpc"] }
 windows-service = "0.8.1"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
@@ -23,7 +34,22 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Printing",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+    "Win32_System_Registry",
+    "Win32_System_Com",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_SystemInformation",
 ] }
+
+# Keep the download small without changing native driver or setup builds.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

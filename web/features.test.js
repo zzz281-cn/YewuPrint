@@ -82,3 +82,12 @@ test('only handed-off jobs contribute to paper estimates, including older jobs w
   assert.match(diagnose('设备卡纸'),/清除卡纸/);
   assert.ok(csvValue('  =1').startsWith('"\''));
 });
+
+test('parallel file hashing is compatible with SHA-256 across chunk boundaries',async()=>{
+  const {createHash}=await import('node:crypto');
+  const data=new Uint8Array(1048583).fill(42);
+  const file=new File([data],'one');
+  const hash=createHash('sha256').update(data).digest('hex');
+  const values=await Promise.all([identify(file),identify(new File(['abc'],'two')),identify(file)]);
+  assert.deepEqual(values,[hash,'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',hash]);
+});

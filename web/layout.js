@@ -1,43 +1,26 @@
-import { pageNumbers } from './print-state.js';
+import {core,area,result,input} from './core.js';
+import {planPrint,mediaRule,documentSettings} from './planning.js';
 
-export function matchingForm(forms, width, height) {
-  const distance = (a,b) => Math.max(Math.abs(a-width), Math.abs(b-height));
-  const candidates = forms.filter(form => form.id !== 'custom').flatMap(form => [
-    {id:form.id, direction:'portrait', distance:distance(form.width,form.height)},
-    {id:form.id, direction:'landscape', distance:distance(form.height,form.width)}
-  ]);
-  return candidates.filter(c=>c.distance<=2)
-    .sort((a,b)=>a.distance-b.distance || Number(a.id==='default')-Number(b.id==='default'))[0];
+export function matchingForm(forms,width,height){
+  return mediaRule({kind:'match',forms,width,height})??undefined;
+}
+export function sheetPages(item,nup){
+  if(!item)return [];
+  return planPrint({kind:'groups',item:documentSettings(item),nup});
 }
 
-export function sheetPages(item,nup) {
-  if (!item) return [];
-  const selected=pageNumbers(item.range,item.pages);
-  const pages=selected.length ? selected : Array.from({length:item.pages},(_,i)=>i+1);
-  const sides=[];
-  for (let i=0;i<pages.length;i+=nup) sides.push(pages.slice(i,i+nup));
-  return sides;
+export function cell(paper,nup,i){
+  area(paper);
+  const [left,top,printable_width,printable_height]=result(core.slot(nup,i));
+  return {...paper,left,top,printable_width,printable_height};
 }
 
-export function cell(area,nup,i) {
-  const {left=0,top=0,printable_width:w=area.width,printable_height:h=area.height}=area;
-  const cols=nup===4 || (nup===2 && w>h) ? 2:1;
-  const rows=nup/cols;
-  return {...area,left:left+(i%cols)*w/cols,top:top+Math.floor(i/cols)*h/rows,
-    printable_width:w/cols,printable_height:h/rows};
-}
-
-export function trimBounds(rgba,width,height) {
-  let x0=width,y0=height,x1=0,y1=0;
-  for(let y=0,p=0;y<height;y++) for(let x=0;x<width;x++,p+=4) {
-    if(rgba[p+3]>16 && Math.min(rgba[p],rgba[p+1],rgba[p+2])<246) {
-      x0=Math.min(x0,x);x1=Math.max(x1,x+1);y0=Math.min(y0,y);y1=Math.max(y1,y+1);
-    }
-  }
-  if(x1<=x0||y1<=y0) return;
-  const pad=Math.ceil(Math.min(width,height)/100);
-  const x=Math.max(0,x0-pad),y=Math.max(0,y0-pad);
-  return {x,y,w:Math.min(width,x1+pad)-x,h:Math.min(height,y1+pad)-y};
+export function trimBounds(rgba,width,height){
+  input(rgba);
+  const n=core.trim(width,height);
+  if(!n)return;
+  const [x,y,w,h]=result(n);
+  return {x,y,w,h};
 }
 
 const trimmed=new WeakMap();

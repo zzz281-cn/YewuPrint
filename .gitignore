@@ -1,3 +1,5 @@
 /target/
 /release/
 /.env
+
+/releases/*/*.zip

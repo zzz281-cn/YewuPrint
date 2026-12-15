@@ -7,9 +7,9 @@
 <p align="center"><strong>把 Windows 电脑上的 USB 打印机和标签机共享给整个局域网。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/zzz281-cn/YewuPrint/releases/download/v2.2.0/YewuPrint-v2.2.0-windows-x64.zip"><strong>下载 Windows x64 安装包</strong></a> ·
-  <a href="https://github.com/zzz281-cn/YewuPrint/releases/tag/v2.2.0">v2.2.0 发布说明</a> ·
-  <a href="releases/v2.2.0/SHA256SUMS.txt">SHA-256 校验</a>
+  <a href="https://github.com/zzz281-cn/YewuPrint/releases/download/v3.0.0/YewuPrint-v3.0.0-windows-x64.zip"><strong>下载 Windows x64 安装包</strong></a> ·
+  <a href="https://github.com/zzz281-cn/YewuPrint/releases/tag/v3.0.0">v3.0.0 发布说明</a> ·
+  <a href="releases/v3.0.0/SHA256SUMS.txt">SHA-256 校验</a>
 </p>
 
 打印机没有 Wi-Fi，也能用手机打印。在连接打印机的 Windows 主机上安装页坞打印，选好要共享的设备。家人或同事就能用手机、平板和电脑打开网页，预览文件、调整纸张、提交打印，无需在每台设备上安装驱动。
@@ -116,24 +116,34 @@ Q5 自定义标签通过现有 USB 队列发送 TSPL RAW 数据。其他型号�
 
 ### 如何升级或回退？
 
-先处理完队列中的任务，再运行安装包的 `一键更新.cmd`。程序会检查 GitHub 正式版本并校验安装包摘要。升级后刷新工作台。需要恢复上一版程序时运行 `回退版本.cmd`，已清除的任务原件无法恢复。更多说明见 [更新与使用提示](releases/v2.2.0/RELEASE_NOTES.md) 和 [兼容性验收记录](docs/acceptance-v1.md)。
+先处理完队列中的任务，再运行安装包的 `一键更新.cmd`。程序会检查 GitHub 正式版本并校验安装包摘要。升级后刷新工作台。需要恢复上一版程序时运行 `回退版本.cmd`，已清除的任务原件无法恢复。更多说明见 [更新与使用提示](releases/v3.0.0/RELEASE_NOTES.md) 和 [兼容性验收记录](docs/acceptance-v1.md)。
 
 ## 从源码构建
 
+当前正式版为 **v3.0.0**。详见 [Windows 使用说明](docs/windows-v3.md)。验收记录中的 v3.4.x 是发布前使用的内部编号。
+
 页坞打印的 Rust 服务直接调用 Windows 打印接口。同一队列按顺序处理作业，不同队列最多可同时交付两份任务。网页使用 PDF.js 预览文档。
 
-在 Windows x64 上准备 Rust stable 和 Node.js **22.12+**。Rust 可选 GNU 工具链配合 MinGW-w64，或 MSVC 工具链配合 C++ Build Tools。在仓库根目录执行以下命令，最后一步安装服务时需要管理员权限。
+在 Windows x64 上准备 Rust stable 和 Node.js **22.12+**。Rust 可选 GNU 工具链配合 MinGW-w64，或 MSVC 工具链配合 C++ Build Tools。在仓库根目录执行以下命令，这些步骤只构建和校验本地安装包，不会安装服务。
 
 ```powershell
+rustup target add wasm32-unknown-unknown
 cargo build --release --locked --bins
 npm --prefix web ci
 npm --prefix web run build
-.\install.ps1 -Executable .\target\release\print-hub.exe -Web .\web\dist
+cargo run --release --locked --bin yewu-tools -- package
+cargo run --release --locked --bin yewu-tools -- verify
 ```
+
+安装目录为 `release/windows/`。安装包和 SHA-256 清单位于 `release/`。重复构建遇到同名但内容不同的 ZIP 时，使用 `package --out <新目录>` 保留已有包。双击目录内的 `YewuPrint-Setup.exe` 并确认管理员权限后才能安装。保留 `install.ps1` 作为旧更新器入口，正常安装和添加打印机直接使用原生程序。
 
 Windows 服务名为 `PrintHub`，以 `LocalService` 运行。安装目录为 `%ProgramData%\PrintHub`，其中的 `data` 存放作业记录和待打印文件。更新安装会保留设置和作业数据。用桌面快捷方式打开主机网页即可更改共享、设置默认打印机及校准 Q5，局域网设备可以向已共享的打印机提交作业。
 
 开发时可用 `npm --prefix web run dev` 独立预览网页。运行 `cargo test --locked` 和 `npm --prefix web test` 执行测试。
+
+### 发布到本地网页目录
+
+在仓库根目录运行 `cargo run --release --locked --bin yewu-tools -- publish-web --check`，核对 `web/dist` 与仓库上一级的“正式网页”目录。可用 `--target <目录>` 指定其他位置。去掉 `--check` 后才会更新该目录，并保留上一版的资源。需要手动注册 Q5 验证服务时请参阅 [实机验收说明](docs/q5-verification.md)。
 
 ### 项目结构
 
@@ -143,7 +153,11 @@ Windows 服务名为 `PrintHub`，以 `LocalService` 运行。安装目录为 `%
 | `src/bin/print-hub-add.rs` | 网页触发的 Windows 打印机添加组件 |
 | `src/main.rs` | Q5 RAW 和 USB 重连验证工具 |
 | `web/` | 网页工作台、PDF.js 预览和前端测试 |
-| `install.ps1` | 安装 Windows 服务、局域网防火墙规则和桌面快捷方式 |
+| `print-core/` | 共享参数校验、排版、图片处理与用纸计算，浏览器通过 WASM 执行批次恢复、回执核对、预设、日志和报表逻辑 |
+| `src/bin/yewu-setup/` | 原生安装、升级、回退、卸载和兼容性检查 |
+| `src/bin/support/` | Windows 提权、目录定位和 CIM 打印管理 |
+| `web/build-wasm.mjs` | 网页开发、测试及构建前自动编译 WASM |
+| `src/bin/yewu-tools/` | 构建和验证安装包、发布网页、注册可选 Q5 验证服务 |
 
 ## 反馈与许可
 

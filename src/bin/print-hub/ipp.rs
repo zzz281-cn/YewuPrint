@@ -19,6 +19,7 @@ const WRONG_FORMAT: u16 = 0x040a;
 const UNSUPPORTED: u16 = 0x040b;
 const MULTIPLE_DOCUMENTS: u16 = 0x0509;
 const INTERNAL: u16 = 0x0500;
+const NOT_ACCEPTING: u16 = 0x0506;
 const BUSY: u16 = 0x0507;
 const OPERATIONS: [u16; 8] = [2, 4, 5, 6, 8, 9, 10, 11];
 const FORMATS: [&str; 4] = [
@@ -253,6 +254,9 @@ async fn handle_operation(
                     return Err(WRONG_FORMAT);
                 }
             }
+            if caps.offline {
+                return Err(NOT_ACCEPTING);
+            }
             if message.operation == 4 {
                 return Ok(reply);
             }
@@ -302,6 +306,9 @@ async fn handle_operation(
                 .ok_or(NOT_FOUND)?;
             match message.operation {
                 6 => {
+                    if desk.read_caps(name.into()).await.map_err(|_| BUSY)?.offline {
+                        return Err(NOT_ACCEPTING);
+                    }
                     let _upload = desk.uploads.try_acquire().map_err(|_| BUSY)?;
                     if !message.document.is_empty() && !supported_document(message.document) {
                         return Err(WRONG_FORMAT);

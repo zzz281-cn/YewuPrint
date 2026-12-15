@@ -32,7 +32,7 @@ pub enum JobState {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Binding {
     port: String,
-    present: bool,
+    pub(crate) present: bool,
     blocked: bool,
     status: u32,
     pub jobs: u32,

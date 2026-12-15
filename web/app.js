@@ -1,6 +1,7 @@
-import {display,mountTheme} from './preferences.js';
+import {core} from './core.js';
+import {display,mountTheme,confirmDialog,promptDialog} from './preferences.js';
 import {checkFiles, inspectPage, sizeText, edgeText} from './preflight.js';
-import {estimate, changeNotice, presetIssue} from './planning.js';
+import {estimate, changeNotice, presetIssue, planPrint, mediaRule, presetRule, documentSettings} from './planning.js';
 import { identify } from './batch.js';
 import { mountPreviewTools, drawRulers, cropContent } from './preview-tools.js';
 import { matchingForm, sheetPages, trimPage, thumbnail } from './layout.js';
@@ -33,6 +34,9 @@ const paths = {
   down: '<path d="m7 10 5 5 5-5"/>',
   right: '<path d="m10 6 6 6-6 6"/>',
   left: '<path d="m14 6-6 6 6 6"/>',
+  warning: '<path d="M10.3 3.9 1.8 18.2A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/>',
+  crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/>',
+  camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
 };
 
 function setIcon(element, name) {
@@ -99,10 +103,9 @@ let detectedProfile='office', pendingResume;
 const currentItem=()=>batch.find(item=>item.file===openedFile);
 function syncProfile(){
   const selected=installedPapers.find(p=>p.id===controls.media.value);
-  const officeSize=selected&&Math.min(selected.width,selected.height)>=145&&Math.max(selected.width,selected.height)>=200;
   const picker=$('#print-profile');
   picker.disabled=selected?.id==='custom';
-  const next=picker.disabled?'label':picker.value!=='auto'?picker.value:officeSize?'office':detectedProfile;
+  const next=mediaRule({kind:'profile',selected,mode:picker.value,detected:detectedProfile});
   $('#impose-label').hidden=next==='label';
   if(installedPapers.length&&profile!==next)setProfile(next);
 }
@@ -159,7 +162,61 @@ async function preflight(files,options){
   if(!issues.length)return true;
   const modal=$('#preflight');
   $('#check-title').textContent=clipped?'内容可能被裁切':'原稿与纸张尺寸不同';
-  $('#check-issues').textContent='所选纸张 '+sizeText(paper)+' · '+issues.length+' 页需核对\n\n'+issues.slice(0,20).join('\n')+(issues.length>20?'\n其余 '+(issues.length-20)+' 页未列出':'');
+  $('#check-summary').textContent='所选纸张 '+sizeText(paper)+' · '+issues.length+' 页需核对';
+  const grouped=[];
+  for(const raw of issues){
+    const [head='',detail='']=raw.split('\n');
+    const match=head.match(/^(.*) · 第 (\d+) 页$/);
+    const file=match?match[1]:head, page=match?Number(match[2]):null;
+    const prev=grouped.at(-1);
+    if(prev&&prev.file===file&&prev.detail===detail&&page!=null&&prev.end!=null&&page===prev.end+1){
+      prev.end=page;
+    }else{
+      grouped.push({file,start:page,end:page,head,detail});
+    }
+  }
+  const container=$('#check-issues');
+  container.replaceChildren(...grouped.slice(0,20).map(item=>{
+    const card=document.createElement('div');
+    card.className='issue-card';
+    const top=document.createElement('div');
+    top.className='issue-card-head';
+    const title=document.createElement('span');
+    title.textContent=item.start==null?item.head:item.start===item.end?item.file+' · 第 '+item.start+' 页':item.file+' · 第 '+item.start+'–'+item.end+' 页';
+    top.append(title);
+    card.append(top);
+    const parts=item.detail.split('，').filter(Boolean);
+    for(const part of parts){
+      if(part.startsWith('超出可打印区 ')){
+        const edges=part.slice('超出可打印区 '.length).replace(/ mm$/,'').split('、');
+        const row=document.createElement('div');
+        row.className='issue-edges';
+        const prefix=document.createElement('span');
+        prefix.className='issue-card-meta';
+        prefix.textContent='超出可打印区：';
+        row.append(prefix);
+        for(const edge of edges){
+          const chip=document.createElement('span');
+          chip.className='edge-chip';
+          chip.textContent=edge+' mm';
+          row.append(chip);
+        }
+        card.append(row);
+      }else{
+        const meta=document.createElement('div');
+        meta.className='issue-card-meta';
+        meta.textContent=part;
+        card.append(meta);
+      }
+    }
+    return card;
+  }));
+  if(grouped.length>20){
+    const more=document.createElement('p');
+    more.className='muted';
+    more.textContent='其余 '+(grouped.length-20)+' 组未列出';
+    container.append(more);
+  }
   $('#check-advice').textContent=clipped?'适应并居中会归零偏移，返回预览后可再次提交。':'请确认缩放符合预期，或返回修改纸张和方向。';
   $('#check-fit').hidden=!clipped;
   modal.returnValue='cancel';
@@ -185,10 +242,10 @@ async function updateRisk(paper){
     const spill=edges.some(Boolean);
     note.hidden=!spill&&!mismatch;
     $('#adjust-risk').hidden=!spill;
-    $('#risk-note span').textContent=spill?'可能裁切 · '+edgeText(edges):'原稿与纸张尺寸不同，请核对缩放';
+    $('#risk-note .notice-text').textContent=spill?'可能裁切 · '+edgeText(edges):'原稿与纸张尺寸不同，请核对缩放';
   }catch{
     if(token!==riskRevision)return;
-    note.hidden=false;$('#adjust-risk').hidden=true;$('#risk-note span').textContent='此页无法预览，请核对文件';
+    note.hidden=false;$('#adjust-risk').hidden=true;$('#risk-note .notice-text').textContent='此页无法预览，请核对文件';
   }
 }
 $('#adjust-risk').onclick=()=>center(true);
@@ -196,17 +253,8 @@ let layoutRevision = 0;
 
 function updateArea(paper) {
   const name = controls.device.value;
-  const query = new URLSearchParams();
-  if (/^\d+$/.test(paper.id)) query.set('paper', paper.id);
-  if (!paper.label) query.set('landscape', orientation === 'landscape');
-  for (const field of ['color', 'duplex']) {
-    const value = $('#' + field).value;
-    if (value) query.set(field, value);
-  }
-  if (paper.custom) {
-    query.set('width', paper.width);
-    query.set('height', paper.height);
-  }
+  const ui={orientation,color:$('#color').value,duplex:$('#duplex').value};
+  const query=new URLSearchParams(planPrint({kind:'layout',paper,ui}));
   const key = product?.driverLayout && canPrint && !(paper.custom && manualGap)
     ? JSON.stringify([name, query.toString()]) : null;
   if (layoutKey === key) return;
@@ -245,14 +293,8 @@ function currentPaper() {
   const label = profile === 'label';
   const options = installedPapers.length ? installedPapers : papers[profile];
   const media = options.find((entry) => entry.id === controls.media.value) ?? options[0];
-  let width = media.width;
-  let height = media.height;
-  if (media.id === 'custom') {
-    width = clamp(controls.width.valueAsNumber, 20, 104, width);
-    height = clamp(controls.height.valueAsNumber, 20, 200, height);
-  }
-  if (!label && orientation === 'landscape') [width, height] = [height, width];
-  return { id: media.id, width, height, label, name: media.name, custom: media.id === 'custom' };
+  return mediaRule({kind:'select',media,label,landscape:orientation==='landscape',
+    width:controls.width.valueAsNumber,height:controls.height.valueAsNumber});
 }
 
 function chooseDevice(kind) {
@@ -274,6 +316,8 @@ function setProfile(kind) {
   $('#label-direction').hidden = !label;
   $('#direction-label').textContent = label ? '内容旋转' : '方向';
   setIcon($('#device-icon'), label ? 'tag' : 'printer');
+  const disclosure = $('#position-disclosure');
+  if (disclosure) disclosure.open = label || offset('x') !== 0 || offset('y') !== 0;
 }
 
 function resetSettings() {
@@ -320,9 +364,9 @@ function plan(){
 }
 function syncWarning(){
   $('#paper-notice').hidden=!paperWarning;
-  $('#paper-notice span').textContent=paperWarning;
-  if(paperWarning)$('#submit-state').textContent='请核对纸张';
-  else if(canPrint&&$('#submit-state').textContent==='请核对纸张')$('#submit-state').textContent='可以打印';
+  $('#paper-notice .notice-text').textContent=paperWarning;
+  if(paperWarning){$('#submit-state').textContent='请核对纸张';$('#submit-state').dataset.tone='warning';}
+  else if(canPrint&&$('#submit-state').textContent==='请核对纸张'){$('#submit-state').textContent='可以打印';$('#submit-state').dataset.tone='success';}
 }
 function refresh() {
   syncWarning();
@@ -350,11 +394,12 @@ function refresh() {
   const summary=batch.length?plan():measurement+' · '+copies()+' 份';
   const sideMode=$('#duplex-field').hidden?'':$('#duplex').value===''?'单双面随驱动':$('#duplex').selectedOptions[0].textContent;
   $('#parameter-summary').textContent=[measurement,paper.label?angle+'°':orientation==='portrait'?'纵向':'横向',gap===null?'':'间隙 '+gap+' mm',controls.scaling.selectedOptions[0]?.textContent,perSide()>1?'每面 '+perSide()+' 页':'',sideMode].filter(Boolean).join(' · ');
-  $('#summary-printer').textContent=controls.device.value?display(controls.device.value)+' · '+measurement:'';
+  const queueName=controls.device.value?(product?.online?display(controls.device.value):(controls.device.selectedOptions[0]?.textContent||display(controls.device.value))):'';
+  $('#summary-printer').textContent=queueName?queueName+' · '+measurement:'';
   $('#settings-summary').textContent=summary;
-  $('#settings-summary').title=(controls.device.value||'请选择打印机')+' · '+measurement+' · '+summary+
+  $('#settings-summary').title=(queueName||'请选择打印机')+' · '+measurement+' · '+summary+
     (!$('#duplex-field').hidden&&!$('#duplex').value?' · 单双面取决于驱动默认值':'');
-  $('#batch-info').textContent=(controls.device.value||'请选择打印机')+' · '+summary+
+  $('#batch-info').textContent=(queueName||'请选择打印机')+' · '+summary+
     (!$('#duplex-field').hidden&&!$('#duplex').value?'（单双面按驱动默认）':'');
   $('#copies-label').textContent=batch.some(item=>item.copies!=null)?'默认份数（另有单设）':'份数';
   $('#preview-actions').hidden=!openedFile;
@@ -362,7 +407,6 @@ function refresh() {
   renderStrip();
   $('#preview-actions').inert=Boolean(product?.sending);
   $('#undo-position').disabled=!historyPositions.length;
-  $('#quick-presets').inert=Boolean(product?.sending)||!!paperWarning;
   $('#open-presets').disabled=!controls.device.value||!installedPapers.length||Boolean(product?.sending);
   $('#save-position').disabled=!installedPapers.length||!!paperWarning;
   if(!preview)$('#clip-warning').hidden=true;
@@ -374,8 +418,17 @@ function refresh() {
   $('#pages-button').hidden = !openedFile;
   $('#edit-media').hidden=!openedFile;
   $('#camera').disabled=$('#edit-media').disabled=Boolean(product?.sending)||loading;
-  $('#edit-media').textContent=openedFile?.type==='application/pdf'||/\.pdf$/i.test(openedFile?.name??'')?'裁剪':'裁剪纠偏';
-  $('#pages-button').textContent = batch.length > 1 ? batch.length + ' 个文件' : batch[0]?.range ? '已选页码' : '打印范围';
+  $('#edit-media-label').textContent=openedFile?.type==='application/pdf'||/\.pdf$/i.test(openedFile?.name??'')?'裁剪':'裁剪纠偏';
+  $('#edit-media').toggleAttribute('data-active',Boolean(currentItem()?.crop));
+  $('#pages-button-label').textContent = batch.length > 1 ? batch.length + ' 个文件' : batch[0]?.range ? '已选页码' : '打印范围';
+  $('#pages-button').toggleAttribute('data-active',batch.length>1||Boolean(batch[0]?.range));
+  const ox=offset('x'),oy=offset('y');
+  const posSummary=$('#position-summary');
+  if(posSummary){
+    const moved=ox!==0||oy!==0;
+    posSummary.textContent=moved?'X '+(ox>0?'+':'')+ox+' / Y '+(oy>0?'+':'')+oy:'居中';
+    posSummary.dataset.tone=moved?'info':'muted';
+  }
   $('#retry-selected').disabled=!!paperWarning||!canPrint||areaPending;
   $('#trial').disabled = !!paperWarning || !canPrint || areaPending || !openedFile || Boolean(product?.sending);
   $('#preview-kind').hidden=Boolean(openedFile);
@@ -385,7 +438,10 @@ function refresh() {
   controls.previous.disabled = !preview || (groups?side===0:activePage <= 1) || loading;
   controls.next.disabled = !preview || (groups?side>=groups.length-1:activePage >= preview.pages) || loading;
   controls.remove.hidden = !openedFile && !loading;
-  $('#pick-file').textContent = openedFile || loading ? '更换文件' : '选择文件';
+  const hasFile=Boolean(openedFile||loading);
+  $('#pick-file').textContent = hasFile ? '更换文件' : '选择文件';
+  $('#pick-file').classList.toggle('button-primary',!hasFile);
+  $('#pick-file').classList.toggle('button-secondary',hasFile);
   $('#filename').textContent = openedFile?.name ?? (viewOnly()?'选择文档或图片':'拖入一个或多个文件');
   if (!product?.sending){
     const prior=batch.filter(item=>product?.status(item.file));
@@ -405,6 +461,8 @@ function refresh() {
 
 function updateSheet(paper, angle, gap) {
   const inset=sheetViewport.clientHeight<135?10:32;
+  sheetViewport.style.setProperty('--pan-x',sheetViewport.clientWidth/2+'px');
+  sheetViewport.style.setProperty('--pan-y',sheetViewport.clientHeight/2+'px');
   sheetViewport.toggleAttribute('data-small',inset===10);
   const ratio = Math.min((sheetViewport.clientWidth - inset) / paper.width,
     (sheetViewport.clientHeight - inset) / (paper.height + (gap ?? 0))) * Number(controls.zoom.value);
@@ -476,7 +534,7 @@ async function drawPage(source, page, paper, angle, width, height, x, y) {
     }
     const cropped=edges.some(Boolean);
     $('#clip-warning').hidden=!cropped;
-    $('#clip-warning span').textContent='超出 '+edges.map((v,i)=>v?['左','上','右','下'][i]+v:'').filter(Boolean).join('、')+' mm';
+    $('#clip-warning .warn-text').textContent='超出 '+edges.map((v,i)=>v?['左','上','右','下'][i]+v:'').filter(Boolean).join('、')+' mm';
     if(cropped){
       ctx.fillStyle='#0071e3';
       const x=paper.left??0, y=paper.top??0, w=paper.printable_width??paper.width,h=paper.printable_height??paper.height;
@@ -695,7 +753,7 @@ function clearFile(preserve=false) {
     const preferred=readLocal(storageKey(),{});
     controls.x.value=preferred.x||'0';controls.y.value=preferred.y||'0';
     historyPositions=[];lastPosition=null;
-    setMoveMode(!viewOnly());
+    setMoveMode(false);
     controls.zoom.value='1';
     sheetViewport.removeAttribute('data-zoomed');sheetViewport.scrollTo(0,0);
   }
@@ -748,8 +806,10 @@ for (const field of ['#color', '#duplex']) $(field).addEventListener('change', r
 controls.zoom.addEventListener('input', () => {
   const zoomed = Number(controls.zoom.value) > 1;
   sheetViewport.toggleAttribute('data-zoomed', zoomed);
-  if (!zoomed) sheetViewport.scrollTo(0, 0);
+  setMoveMode(false);
   refresh();
+  sheetViewport.scrollTo(zoomed?(sheetViewport.scrollWidth-sheetViewport.clientWidth)/2:0,
+    zoomed?(sheetViewport.scrollHeight-sheetViewport.clientHeight)/2:0);
 });
 $('#choose-printer').onclick=()=>{
   $('[data-print-view="settings"]').click();
@@ -805,8 +865,8 @@ function setMoveMode(value){
   $('#move-print').setAttribute('aria-pressed',String(moving));
   canvas.toggleAttribute('data-moving',moving);
 }
-setMoveMode(!viewOnly());
-window.matchMedia('(max-width:960px),(pointer:coarse)').addEventListener('change',()=>setMoveMode(!viewOnly()));
+setMoveMode(false);
+window.matchMedia('(max-width:960px),(pointer:coarse)').addEventListener('change',()=>setMoveMode(false));
 $('#pan-view').onclick=()=>setMoveMode(false);
 $('#move-print').onclick=()=>setMoveMode(true);
 $('#undo-position').onclick=()=>{
@@ -827,12 +887,15 @@ $('#save-position').onclick=()=>{
 for(const axis of ['x','y']){
   controls[axis].onfocus=()=>{lastPosition=position();};
   controls[axis].onchange=()=>{
-    controls[axis].value=offset(axis);checkpoint(lastPosition);lastPosition=position();refresh();
+    controls[axis].value=offset(axis);checkpoint(lastPosition);lastPosition=position();
+    if(offset('x')!==0||offset('y')!==0)$('#position-disclosure').open=true;
+    refresh();
   };
 }
 for (const button of $$('[data-nudge]')) button.addEventListener('click', () => {
   const old=position(),axis = button.dataset.nudge;
   controls[axis].value = clamp(offset(axis) + Number(button.dataset.delta), -50, 50, 0).toFixed(1);
+  if(offset('x')!==0||offset('y')!==0)$('#position-disclosure').open=true;
   checkpoint(old);refresh();
 });
 $('#reset-position').onclick=$('#center-print').onclick=()=>center();
@@ -861,49 +924,19 @@ $('#reset-settings').addEventListener('click', () => {
   resetSettings();remember();
 });
 $('#settings-form').addEventListener('submit', event => {event.preventDefault(); sendBatch(false);});
-function sendBatch(trial,only=false) {
+async function sendBatch(trial,only=false) {
   if ($('#send-print').disabled||paperWarning) return;
-  const paper = currentPaper();
-  const flag = (value) => value === '' ? null : value === 'true';
-  let files;
-  try {
-    if(batch.some(item=>item.copies!=null&&(!Number.isInteger(item.copies)||item.copies<1||item.copies>99)))throw Error('请在打印范围核对单独设置的份数。');
-    files = batch.map(item=>({file:item.file,crop:item.crop,copies:item.copies,pages:pageNumbers(item.range,item.pages)}));
-  } catch (error) { showFileError(error.message); return; }
-  if (files.some(f=>f.pages.length) && !product.pageSelection) {
-    showFileError('请先将主机服务更新至 v1.0.0。');
-    return;
-  }
-  if (trial) {
-    if (!product.pageSelection) { showFileError('试打需要 v1.0.0 服务。'); return; }
-    const current=files.find(f=>f.file===openedFile);
-    const number=current.pages[0]??1;
-    if(!confirm('试打「'+current.file.name+'」第 '+number+' 页 · '+controls.device.value+' · 1 份？正式打印仍包含此页。'))return;
-    files=[{file:current.file,crop:current.crop,pages:[number]}];
-  } else if(only) files=files.filter(f=>f.file===openedFile);
-  remember();
-  void product.submit(files, {
-    ui:snapshot(),
-    printer: controls.device.value,
-    copies: trial ? 1 : copies(),
-    options: {
-      paper: /^[0-9]+$/.test(paper.id) ? Number(paper.id) : null,
-      landscape: paper.label ? null : orientation === 'landscape',
-      color: flag($('#color').value),
-      duplex: flag($('#duplex').value),
-      width: paper.custom ? paper.width : null,
-      height: paper.custom ? paper.height : null,
-      nup: trial ? 1 : perSide(),
-      auto_rotate: $('#auto-rotate').checked,
-      trim: $('#trim').checked,
-      trial,
-      rotation: paper.label ? Number(controls.rotation.value) : 0,
-      scaling: controls.scaling.value,
-      gap: labelGap(paper),
-      offset_x: offset('x'),
-      offset_y: offset('y'),
-    },
-  });
+  try{
+    const paper=currentPaper();
+    const request={printer:controls.device.value,ui:snapshot(),paper,geometry:geometry(),
+      copies:copies(),gap:labelGap(paper),items:batch.map(documentSettings),
+      current:batch.findIndex(item=>item.file===openedFile),trial,only,pageSelection:product.pageSelection};
+    const plan=planPrint({kind:'submit',request});
+    if(plan.confirm&&!await confirmDialog({title:'确认提交打印',message:plan.confirm,okText:'确认打印'}))return;
+    const files=plan.documents.map(({index,...item})=>({...item,file:batch[index].file}));
+    remember();
+    void product.submit(files,plan.settings);
+  } catch(error){showFileError(error.message);}
 }
 
 const tools = $('#print-tools');
@@ -926,28 +959,19 @@ function remember() {
   const {x='0',y='0'}=readLocal(storageKey(),{});
   writeLocal(storageKey(),{...snapshot(),x,y});
 }
+function presetDevice(){
+  return {forms:installedPapers,color:!$('#color-field').hidden,duplex:!$('#duplex-field').hidden};
+}
 function restore(value=readLocal(storageKey(),null)) {
-  if (!value)return;
-  if(!installedPapers.some(p=>p.id===value.media)){
-    if(installedPapers.length)paperWarning='原纸张已不可用，请核对当前纸张';
-    return;
-  }
-  if(value.formWidth&&value.formHeight){
-    const changed=changeNotice({id:value.media,width:+value.formWidth,height:+value.formHeight},installedPapers.find(p=>p.id===value.media));
-    if(changed)paperWarning=changed;
-  }
-  $('#print-profile').value=['office','label'].includes(value.mode)?value.mode:'auto';
-  for (const key of fields) {
-    const control=controls[key];
-    if (value[key] == null) continue;
-    const before=control.value;
-    control.value=value[key];
-    if (!control.value || !control.validity.valid) control.value=before;
-  }
-  for (const key of ['color','duplex']) {
-    if (!$('#'+key+'-field').hidden && ['true','false',''].includes(value[key])) $('#'+key).value=value[key];
-  }
-  setDirection(value.orientation==='landscape'?'landscape':'portrait');
+  if(!value)return;
+  const restored=presetRule({kind:'restore',device:presetDevice(),item:value});
+  if(restored.warning)paperWarning=restored.warning;
+  if(!restored.fields)return;
+  const saved=restored.fields;
+  $('#print-profile').value=saved.mode;
+  for(const key of fields)if(saved[key]!=null)controls[key].value=saved[key];
+  for(const key of ['color','duplex'])if(saved[key]!=null)$('#'+key).value=saved[key];
+  setDirection(saved.orientation);
 }
 $('#settings-form').addEventListener('change',event=>{
   if (event.target !== controls.device) remember();
@@ -1023,31 +1047,41 @@ function renderList() {
     qty.className='control press item-qty';qty.value=item.copies??'';
     qty.setAttribute('aria-label',item.file.name+' 份数');
     qty.oninput=()=>{item.copies=qty.value===''?undefined:Number(qty.value);refresh();};
-    row.append(action((item.file===openedFile?'✓ ':'')+item.file.name+' · '+item.pages+' 页'+(product.status(item.file)?' · '+product.status(item.file):''),()=>{
+    const titleBtn=action((item.file===openedFile?'✓ ':'')+item.file.name+' · '+item.pages+' 页'+(product.status(item.file)?' · '+product.status(item.file):''),()=>{
       if (validateRanges()) {tools.close();if(item.file!==openedFile)void selectFile(item.file,batch,pendingResume);}
-    }));
+    });
+    titleBtn.className='text-button press item-title';
+    row.append(titleBtn);
     for(const [name,field] of [['页码',input],['份数',qty]]){
       const label=document.createElement('label');
       label.textContent=name;label.append(field);row.append(label);
     }
+    const rowActions=document.createElement('div');
+    rowActions.className='tool-item-actions';
     for (const delta of [-1,1]) {
       const target=index+delta;
       const move=action(delta<0?'上移':'下移',()=>{
         [batch[index],batch[target]]=[batch[target],batch[index]];renderList();
       });
-      move.disabled=!batch[target];row.append(move);
+      move.className='button-subtle press';
+      move.disabled=!batch[target];rowActions.append(move);
     }
-    if(batch.length>1)row.append(action('移除',()=>{
-      const remaining=batch.filter(v=>v!==item);
-      if(remaining.length===1&&remaining[0].copies!=null&&Number.isInteger(remaining[0].copies)&&remaining[0].copies>=1&&remaining[0].copies<=99){
-        controls.copies.value=remaining[0].copies;remaining[0].copies=undefined;
-      }
-      if(item!==currentItem()){batch=remaining;renderList();return;}
-      const next=remaining.find(v=>{try{pageNumbers(v.range,v.pages);return true;}catch{return false;}});
-      if(!next){$('#tools-error').textContent='请先更正其他文件的页码。';return;}
-      tools.close();
-      void selectFile(next.file,remaining,pendingResume);
-    }));
+    if(batch.length>1){
+      const removeBtn=action('移除',()=>{
+        const remaining=batch.filter(v=>v!==item);
+        if(remaining.length===1&&remaining[0].copies!=null&&Number.isInteger(remaining[0].copies)&&remaining[0].copies>=1&&remaining[0].copies<=99){
+          controls.copies.value=remaining[0].copies;remaining[0].copies=undefined;
+        }
+        if(item!==currentItem()){batch=remaining;renderList();return;}
+        const next=remaining.find(v=>{try{pageNumbers(v.range,v.pages);return true;}catch{return false;}});
+        if(!next){$('#tools-error').textContent='请先更正其他文件的页码。';return;}
+        tools.close();
+        void selectFile(next.file,remaining,pendingResume);
+      });
+      removeBtn.className='text-button text-button-danger press';
+      rowActions.append(removeBtn);
+    }
+    row.append(rowActions);
     list.append(row);
   });
   $('#sort-tip').hidden=$('#batch-bulk').hidden=batch.length<2;
@@ -1068,10 +1102,7 @@ $('#bulk-apply').onclick=()=>{
 };
 function validateRanges() {
   try {
-    for (const item of batch){
-      pageNumbers(item.range,item.pages);
-      if(item.copies!=null&&(!Number.isInteger(item.copies)||item.copies<1||item.copies>99))throw Error('每个文件允许 1 至 99 份。');
-    }
+    planPrint({kind:'validate',items:batch.map(documentSettings)});
     $('#tools-error').textContent='';
     showFileError('');
     return true;
@@ -1083,6 +1114,7 @@ function openTools(templates) {
   $('#bulk-range').value=$('#bulk-copies').value='';
   $('#page-tools').hidden=templates;
   $('#template-tools').hidden=!templates;
+  $('#page-footer-actions').hidden=templates;
   $('#tools-error').textContent='';
   $('#impose-label').hidden=profile==='label';
   $('#forget-trial').hidden=!product.hasTrial(openedFile);
@@ -1094,33 +1126,33 @@ function openTools(templates) {
 }
 $('#pages-button').onclick=()=>openTools(false);
 $('#templates').onclick=()=>openTools(true);
-$('#close-tools').onclick=()=>{if ($('#page-tools').hidden || validateRanges()) tools.close();};
+const closeTools=()=>{if ($('#page-tools').hidden || validateRanges()) tools.close();};
+$('#close-tools').onclick=$('#close-tools-x').onclick=closeTools;
 tools.oncancel=event=>{if (!$('#page-tools').hidden && !validateRanges()) event.preventDefault();};
 tools.onclose=refresh;
 for (const [selector,mode] of [['#current-only','current'],['#odd-only','odd'],['#even-only','even'],['#all-pages','all']]) {
   $(selector).onclick=()=>{
     const item=batch.find(row=>row.file===openedFile);
     if (!item) return;
-    const pages=Array.from({length:item.pages},(_,i)=>i+1);
-    if (mode==='even' && item.pages===1) { $('#tools-error').textContent='当前文件没有偶数页。';return; }
-    const currentSide=sides()?.find(group=>group.includes(activePage));
-    item.range=mode==='all'?'':mode==='current'?(currentSide?.join(',')??String(activePage)):pages.filter(n=>n%2===(mode==='odd'?1:0)).join(',');
-    renderList();validateRanges();refresh();
+    try{
+      item.range=planPrint({kind:'shortcut',item:documentSettings(item),mode,current:activePage,nup:perSide()});
+      renderList();validateRanges();refresh();
+    }catch(error){$('#tools-error').textContent=error.message;}
   };
 }
 function trySubmit(trial) {
   if(!validateRanges()) return;
   if(!$('#settings-form').checkValidity()) {$('#tools-error').textContent='请先检查纸张尺寸、位置和份数。';return;}
-  tools.close(); sendBatch(trial,!trial);
+  tools.close(); void sendBatch(trial,!trial);
 }
 $('#trial').onclick=()=>trySubmit(true);
-$('#forget-trial').onclick=()=>{
-  if(confirm('确认已检查任务和实际出纸？清除后再次试打会生成新任务。')){
+$('#forget-trial').onclick=async()=>{
+  if(await confirmDialog({title:'清除试打回执',message:'确认已检查任务和实际出纸？清除后再次试打会生成新任务。',okText:'清除回执',danger:true})){
     product.forget([openedFile],true);tools.close();showFileError('');refresh();
   }
 };
-$('#forget-batch').onclick=()=>{
-  if(confirm('将清除本批次的网页回执。已接收的文件可能重复打印，已确认任务列表并要重新开始吗？')){
+$('#forget-batch').onclick=async()=>{
+  if(await confirmDialog({title:'放弃旧批次',message:'将清除本批次的网页回执。已接收的文件可能重复打印，确认已核对任务列表并重新开始吗？',okText:'确认放弃',danger:true})){
     product.forget(batch.map(i=>i.file));tools.close();refresh();
   }
 };
@@ -1135,8 +1167,8 @@ $('#match-paper').onclick=async()=>{
     const match=matchingForm(installedPapers,page.width,page.height);
     const message=$('#match-result');
     const dims=millimeters.format(page.width)+' × '+millimeters.format(page.height)+' mm';
-    if(profile==='label' && manualGap && page.width>=20 && page.width<=104 && page.height>=20 && page.height<=200) {
-      if(!confirm('将本批次的自定义标签设为 '+dims+'？图片以 96 dpi 估算，请确认与实物匹配。')) return;
+    if(profile==='label' && manualGap && core.label(page.width,page.height)) {
+      if(!await confirmDialog({title:'匹配自定义标签尺寸',message:'将本批次的自定义标签设为 '+dims+'？图片以 96 dpi 估算，请确认与实物匹配。',okText:'应用尺寸'})) return;
       controls.media.value='custom';
       controls.width.value=page.width.toFixed(1);
       controls.height.value=page.height.toFixed(1);
@@ -1146,7 +1178,7 @@ $('#match-paper').onclick=async()=>{
       message.textContent=dims+' · 未匹配到合适的驱动纸型，保留当前设置。';return;
     }
     const form=installedPapers.find(p=>p.id===match.id);
-    if(!confirm('按当前页 '+dims+' 为本批次选择「'+form.name+'」？图片以 96 dpi 估算。')) return;
+    if(!await confirmDialog({title:'匹配驱动纸型',message:'按当前页 '+dims+' 为本批次选择「'+form.name+'」？图片以 96 dpi 估算。',okText:'应用纸型'})) return;
     controls.media.value=match.id;
     setDirection(match.direction); remember();
     message.textContent='已选择 '+form.name+' · '+dims;
@@ -1156,26 +1188,15 @@ const presetKey=()=>'yewu:presets:'+controls.device.value;
 function renderPresets(){
   const list=$('#preset-list');
   list.replaceChildren();
-  const items=readLocal(presetKey(),[]);
-  const a4=installedPapers.find(p=>p.id==='9'||Math.abs(p.width-210)<2&&Math.abs(p.height-297)<2);
-  const builtins=[];
-  if(a4){
-    const office={media:a4.id,orientation:'portrait',mode:'office',color:'',scaling:'fit',x:'0',y:'0',duplex:$('#duplex-field').hidden?'':'false'};
-    builtins.push({...office,name:'A4 办公单面'});
-    if(!$('#duplex-field').hidden)builtins.push({...office,name:'A4 双面 · 长边',duplex:'true'});
-  }
-  if(installedPapers.some(p=>p.id==='custom'))
-    builtins.push({media:'custom',mode:'label',name:'标签 100 × 30 mm',width:'100',height:'30',gap:'2',rotation:'0',scaling:'fit',x:'0',y:'0',color:'',duplex:''});
-  const quick=$('#quick-presets');
-  quick.replaceChildren();
-  quick.hidden=!installedPapers.length||!(items.length+builtins.length);
-  for(const item of [...items,...builtins]){
+  const entries=presetRule({kind:'menu',device:presetDevice(),saved:readLocal(presetKey(),[])});
+  const items=entries.filter(e=>e.saved).map(e=>e.item);
+  for(const {item,saved} of entries){
     const row=document.createElement('div');
     row.className='tool-item';
-    row.append(action(item.name,()=>{
+    row.append(action(item.name,async()=>{
       const issue=presetIssue(item,installedPapers,!$('#color-field').hidden,!$('#duplex-field').hidden);
       if(issue){$('#tools-error').textContent=issue;return;}
-      if((copies()>1||batch.some(entry=>entry.copies!=null))&&!confirm('应用方案将把本批次的份数统一重置为 1，继续吗？'))return;
+      if((copies()>1||batch.some(entry=>entry.copies!=null))&&!await confirmDialog({title:'应用常用方案',message:'应用方案「'+item.name+'」将把本批次的份数统一重置为 1，继续吗？',okText:'应用方案'}))return;
       paperWarning='';historyPositions=[];
       $('#nup').value=item.nup||'1';
       $('#trim').checked=item.trim==='true';
@@ -1184,61 +1205,69 @@ function renderPresets(){
       for(const entry of batch)entry.copies=undefined;
       restore(item);refresh();tools.close();
     }));
-    if(quick.childElementCount<2&&!presetIssue(item,installedPapers,!$('#color-field').hidden,!$('#duplex-field').hidden)){
-      const button=action(item.name,()=>row.firstElementChild.click());
-      button.title='应用方案 · '+item.name;button.type='button';
-      quick.append(button);
+    if(saved){
+      const del=action('删除',async()=>{
+        if(!await confirmDialog({title:'删除方案',message:'确定删除常用方案「'+item.name+'」？',okText:'删除',danger:true}))return;
+        writeLocal(presetKey(),items.filter(v=>v!==item));renderPresets();
+      });
+      del.className='text-button text-button-danger press';
+      row.append(del);
     }
-    if(items.includes(item))row.append(action('删除',()=>{
-      if(!confirm('删除方案「'+item.name+'」？'))return;
-      writeLocal(presetKey(),items.filter(v=>v!==item));renderPresets();
-    }));
     list.append(row);
   }
 }
 $('#open-presets').onclick=()=>{
   $('#page-tools').hidden=$('#template-tools').hidden=true;
   $('#preset-tools').hidden=false;
+  $('#page-footer-actions').hidden=true;
   $('#tool-title').textContent='常用方案';
-  $('#preset-queue').textContent=controls.device.value;
+  $('#preset-queue').textContent=product?.online?controls.device.value:(controls.device.selectedOptions[0]?.textContent||controls.device.value);
   $('#preset-name').value='';$('#tools-error').textContent='';
   renderPresets();tools.showModal();
 };
-$('#preset-save').onclick=()=>{
+$('#preset-save').onclick=async()=>{
   const name=$('#preset-name').value.trim();
   if(!name||paperWarning||!$('#settings-form').checkValidity()){
     $('#tools-error').textContent='请填写名称，确认打印参数和纸型有效。';return;
   }
-  const list=readLocal(presetKey(),[]);
-  if(list.some(p=>p.name===name)&&!confirm('覆盖同名方案？'))return;
   const item={...snapshot(),name,nup:String(perSide()),trim:String($('#trim').checked),auto:String($('#auto-rotate').checked)};
-  if(writeLocal(presetKey(),[item,...list.filter(v=>v.name!==name)].slice(0,30))){
+  if(await savePreset(presetKey(),item,false)){
     $('#preset-name').value='';$('#tools-error').textContent='';renderPresets();
   }
 };
+async function savePreset(key,item,template){
+  try{
+    const {replace,items}=presetRule({kind:'save',item,saved:readLocal(key,[]),template});
+    if(replace&&!template&&!await confirmDialog({title:'覆盖同名方案',message:'已存在名为「'+item.name+'」的方案，是否覆盖？',okText:'覆盖'}))return false;
+    return writeLocal(key,items);
+  }catch(error){$('#tools-error').textContent=error.message;return false;}
+}
 const templateKey='yewu:templates';
 function renderTemplates(){
   const list=$('#template-list');
   list.replaceChildren();
-  const custom=readLocal(templateKey,[]);
-  const base=['100x30','40x30','60x40','100x150'].map(size=>{
-    const [width,height]=size.split('x');
-    return {name:width+' × '+height+' mm',media:'custom',width,height,gap:'2',x:'0',y:'0',rotation:'0'};
-  });
-  [...custom,...base].forEach((item,i)=>{
+  const {items,count}=presetRule({kind:'templates',saved:readLocal(templateKey,[])});
+  const custom=items.slice(0,count);
+  items.forEach((item,i)=>{
     const row=document.createElement('div');
     row.className='tool-item';
     row.append(action(item.name,()=>{restore(item);remember();tools.close();}));
-    if(i<custom.length) row.append(action('删除',()=>{custom.splice(i,1);writeLocal(templateKey,custom);renderTemplates();}));
+    if(i<custom.length){
+      const del=action('删除',async()=>{
+        if(!await confirmDialog({title:'删除标签模板',message:'确定删除模板「'+item.name+'」？',okText:'删除',danger:true}))return;
+        custom.splice(i,1);writeLocal(templateKey,custom);renderTemplates();
+      });
+      del.className='text-button text-button-danger press';
+      row.append(del);
+    }
     list.append(row);
   });
 }
-$('#save-template').onclick=()=>{
+$('#save-template').onclick=async()=>{
   if (controls.media.value!=='custom') {$('#tools-error').textContent='请先选择自定义标签。';return;}
-  const name=prompt('模板名称',controls.width.value+' × '+controls.height.value+' mm')?.trim();
+  const name=(await promptDialog({title:'保存标签模板',label:'模板名称',value:controls.width.value+' × '+controls.height.value+' mm',placeholder:'例如 货架标签 100×30'}))?.trim();
   if (!name) return;
-  writeLocal(templateKey,[{...snapshot(),name},...readLocal(templateKey,[]).filter(t=>t.name!==name)].slice(0,30));
-  renderTemplates();
+  if(await savePreset(templateKey,{...snapshot(),name},true))renderTemplates();
 };
 
 const localPreview = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
@@ -1367,6 +1396,7 @@ const openEditor=mountPreviewTools({
     if(done){checkpoint({x:done.dx,y:done.dy,scale:controls.scaling.value});return;}
     controls.x.value=clamp(x,-50,50,0).toFixed(1);
     controls.y.value=clamp(y,-50,50,0).toFixed(1);
+    if(offset('x')!==0||offset('y')!==0)$('#position-disclosure').open=true;
     cancelAnimationFrame(moveFrame);moveFrame=requestAnimationFrame(refresh);
   }
 });

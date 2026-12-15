@@ -1,4 +1,5 @@
-import {distance, fullPage, paperCorners, rectify, validQuad} from './geometry.js';
+import {core,compiled,result as values} from './core.js';
+import {distance, fullPage, paperCorners, rectifyPixels, validQuad} from './geometry.js';
 const $=s=>document.querySelector(s);
 const create=(w,h)=>{
   const canvas=document.createElement('canvas');
@@ -38,8 +39,8 @@ export function cropContent(content,box){
   const [x,y,w,h]=box;
   const image=content.bitmap;
   const width=image.naturalWidth||image.width,height=image.naturalHeight||image.height;
-  const left=Math.round(x*width),top=Math.round(y*height);
-  const out=create(Math.round((x+w)*width)-left,Math.round((y+h)*height)-top);
+  const [left,top,cw,ch]=values(core.bounds(x,y,w,h,width,height));
+  const out=create(cw,ch);
   out.getContext('2d').drawImage(image,-left,-top);
   const value={bitmap:out,width:content.width*w,height:content.height*h};
   crops.set(content,{value,box});return value;
@@ -47,7 +48,31 @@ export function cropContent(content,box){
 
 export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
   const canvas=$('#document-canvas'),view=$('#sheet-viewport');
+  const paperSheet=$('#print-sheet');
   let drag,pinch;
+  function zoomAt(index,cx,cy){
+    if(index===zoom.selectedIndex)return;
+    const rect=paperSheet.getBoundingClientRect();
+    if(!rect.width||!rect.height)return;
+    const x=(cx-rect.left)/rect.width,y=(cy-rect.top)/rect.height;
+    zoom.selectedIndex=index;
+    zoom.dispatchEvent(new Event('input'));
+    if(index===0)return;
+    const after=paperSheet.getBoundingClientRect();
+    view.scrollBy(after.left+x*after.width-cx,after.top+y*after.height-cy);
+  }
+  view.addEventListener('dblclick',e=>zoomAt(0,e.clientX,e.clientY));
+  view.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='touch'||e.button!==0||drag||pinch||+zoom.value<=1||moving())return;
+    drag={pointer:e.pointerId,x:e.clientX,y:e.clientY,pan:true,left:view.scrollLeft,top:view.scrollTop};
+    view.setPointerCapture(e.pointerId);
+  },true);
+  view.addEventListener('pointermove',e=>{
+    if(e.pointerType!=='touch'&&e.target===view)canvas.onpointermove(e);
+  });
+  view.addEventListener('lostpointercapture',e=>{
+    if(e.pointerType!=='touch')canvas.onlostpointercapture(e);
+  });
   canvas.onpointerdown=e=>{
     if(e.button!==0||!e.isPrimary||busy()||drag||pinch)return;
     const bounds=canvas.getBoundingClientRect();
@@ -56,7 +81,7 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     canvas.setPointerCapture(e.pointerId);
   };
   canvas.onpointermove=e=>{
-    if(!drag||drag.pointer!==e.pointerId||busy())return;
+    if(!drag||drag.pointer!==e.pointerId||(!drag.pan&&busy()))return;
     if(drag.pan){view.scrollTo(drag.left+drag.x-e.clientX,drag.top+drag.y-e.clientY);return;}
     move(drag.dx+(e.clientX-drag.x)*drag.paper.width/drag.bounds.width,
       drag.dy+(e.clientY-drag.y)*drag.paper.height/drag.bounds.height,false);
@@ -73,7 +98,7 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     return Math.hypot(a.x-b.x,a.y-b.y);
   };
   view.addEventListener('pointerdown',e=>{
-    if(e.pointerType!=='touch'||busy()||fingers.size>=2)return;
+    if(e.pointerType!=='touch'||(busy()&&!canvas.hidden)||fingers.size>=2)return;
     view.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(fingers.size===2){
@@ -85,7 +110,7 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     }
   });
   view.addEventListener('pointermove',e=>{
-    if(!fingers.has(e.pointerId)||busy())return;
+    if(!fingers.has(e.pointerId)||(busy()&&!canvas.hidden))return;
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(!pinch){canvas.onpointermove(e);return;}
     if(fingers.size!==2)return;
@@ -93,11 +118,7 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     const next=[...zoom.options].reduce((a,b)=>Math.abs(+a.value-factor)<Math.abs(+b.value-factor)?a:b);
     if(next.selected)return;
     const [a,b]=[...fingers.values()],cx=(a.x+b.x)/2,cy=(a.y+b.y)/2;
-    const rect=canvas.getBoundingClientRect();
-    const x=(cx-rect.left)/rect.width,y=(cy-rect.top)/rect.height;
-    zoom.value=next.value;zoom.dispatchEvent(new Event('input'));
-    const after=canvas.getBoundingClientRect();
-    view.scrollBy(after.left+x*after.width-cx,after.top+y*after.height-cy);
+    zoomAt(next.index,cx,cy);
   });
   view.addEventListener('lostpointercapture',e=>{
     if(!fingers.delete(e.pointerId))return;
@@ -107,11 +128,7 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     if(e.ctrlKey||e.metaKey||e.shiftKey||!e.deltaY)return;
     const next=Math.max(0,Math.min(zoom.length-1,zoom.selectedIndex+Math.sign(-e.deltaY)));
     e.preventDefault();
-    if(next===zoom.selectedIndex)return;
-    const rect=canvas.getBoundingClientRect(),x=(e.clientX-rect.left)/rect.width,y=(e.clientY-rect.top)/rect.height;
-    zoom.selectedIndex=next;zoom.dispatchEvent(new Event('input'));
-    const after=canvas.getBoundingClientRect();
-    if(!canvas.hidden)view.scrollBy(after.left+x*after.width-e.clientX,after.top+y*after.height-e.clientY);
+    if(!drag&&!pinch)zoomAt(next,e.clientX,e.clientY);
   },{passive:false});
   const dialog=$('#photo-tools'),stage=$('#edit-canvas'),tip=$('#photo-tip');
   let image,q,photo,original,edited,corner,warped;
@@ -146,10 +163,44 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     if(result){q=result;warped=true;edited=null;draw();}
   }
   function box(){return [q[0][0],q[0][1],q[2][0]-q[0][0],q[2][1]-q[0][1]];}
-  function result(){
+  let pending=null;
+  function cancelWarp(){
+    if(!pending)return;
+    clearTimeout(pending.timeout);
+    pending.worker.terminate();
+    pending.reject(new DOMException('已取消纠偏','AbortError'));
+    pending=null;
+  }
+  async function warp(pixels,quad){
+    if(typeof Worker==='undefined')return rectifyPixels(pixels,quad);
+    const module=await compiled;
+    const worker=new Worker(new URL('./photo-worker.js',import.meta.url),{type:'module'});
+    try{
+      return await new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error('纠偏超时，请缩小图片后重试。')),45000);
+        pending={worker,reject,timeout};
+        worker.onmessage=({data})=>data.error?reject(Error(data.error)):resolve(data);
+        worker.onerror=()=>reject(Error('无法加载图片处理模块，请刷新工作台。'));
+        worker.onmessageerror=()=>reject(Error('无法读取纠偏结果。'));
+        try{worker.postMessage({pixels,quad,module},[pixels.data.buffer]);}
+        catch(error){
+          if(error.name!=='DataCloneError')throw error;
+          worker.postMessage({pixels,quad},[pixels.data.buffer]);
+        }
+      });
+    }finally{
+      worker.terminate();
+      if(pending?.worker===worker){clearTimeout(pending.timeout);pending=null;}
+    }
+  }
+  async function result(){
     if(!validQuad(q))throw Error('请调整四角，避免交叉或重叠。');
     if(!warped)return cropContent({bitmap:image},box()).bitmap;
-    const data=rectify(image.getContext('2d'),q);
+    tip.textContent='正在纠偏…';
+    const pixels=image.getContext('2d').getImageData(0,0,image.width,image.height);
+    const {data:rgba,width,height}=await warp(pixels,q);
+    tip.textContent='请核对纠偏效果。';
+    const data=new ImageData(rgba,width,height);
     const out=create(data.width,data.height);
     out.getContext('2d').putImageData(data,0,0);return out;
   }
@@ -158,12 +209,12 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     return [clamp((e.clientX-rect.left)/rect.width),clamp((e.clientY-rect.top)/rect.height)];
   };
   stage.onpointerdown=e=>{
-    if(edited)return;
+    if(edited||pending)return;
     const pt=xy(e);corner=q.map((v,i)=>[distance(pt,v),i]).sort((a,b)=>a[0]-b[0])[0][1];
     stage.setPointerCapture(e.pointerId);
   };
   stage.onpointermove=e=>{
-    if(corner==null||edited)return;
+    if(corner==null||edited||pending)return;
     const [x,y]=xy(e);
     if(photo&&warped){q[corner]=[x,y];}
     else{
@@ -176,18 +227,22 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     draw();
   };
   stage.onlostpointercapture=()=>{corner=null;};
-  $('#photo-auto').onclick=()=>{detect();warped=true;};
-  $('#photo-preview').onclick=()=>{try{edited=edited?null:result();draw();}catch(e){tip.textContent=e.message;}};
-  $('#photo-reset').onclick=reset;
+  $('#photo-auto').onclick=()=>{if(pending)return;detect();warped=true;};
+  $('#photo-preview').onclick=async()=>{
+    if(pending)return;
+    try{edited=edited?null:await result();draw();}
+    catch(e){if(dialog.open&&e.name!=='AbortError')tip.textContent=e.message;}
+  };
+  $('#photo-reset').onclick=()=>{cancelWarp();reset();};
   $('#photo-close').onclick=()=>dialog.close();
-  dialog.onclose=()=>{image=original=edited=null;stage.width=1;};
+  dialog.onclose=()=>{cancelWarp();image=original=edited=null;stage.width=1;};
   $('#photo-use').onclick=async()=>{
-    if(source().item!==original||busy())return;
+    if(pending||source().item!==original||busy())return;
     const item=original;
     try{
       if(!validQuad(q))throw Error('请调整四角，避免交叉或重叠。');
       if(warped){
-        const out=edited||result();
+        const out=edited||await result();
         const blob=await new Promise(resolve=>out.toBlob(resolve,'image/jpeg',.96));
         if(!blob||!dialog.open||source().item!==item)return;
         const file=new File([blob],item.file.name.replace(/\.[^.]+$/,'')+'-纠偏.jpg',{type:'image/jpeg'});
@@ -197,7 +252,7 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
         item.crop=bounds.join(',')==='0,0,1,1'?null:bounds;
         dialog.close();apply();
       }
-    }catch(e){tip.textContent=e.message;}
+    }catch(e){if(dialog.open&&e.name!=='AbortError')tip.textContent=e.message;}
   };
   async function open(auto=false){
     const {item,page}=source();
@@ -218,6 +273,9 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     }
     if(auto&&photo){detect();warped=true;}
   }
-  $('#edit-media').onclick=()=>open().catch(()=>alert('无法打开当前页面。'));
+  $('#edit-media').onclick=()=>open().catch(()=>{
+    const err=$('#file-error');
+    if(err){err.textContent='无法打开当前页面。';err.hidden=false;}
+  });
   return open;
 }
