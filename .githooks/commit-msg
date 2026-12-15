@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+# Keep other co-authors and make this safe to run again on amend.
+if git interpret-trailers --parse "$1" |
+    grep -Eiq '^Co-authored-by:[[:space:]]*.*<codex@openai\.com>[[:space:]]*$'; then
+    exit 0
+fi
+git interpret-trailers --in-place --if-exists add --if-missing add \
+    --trailer 'Co-authored-by: Codex <codex@openai.com>' "$1"

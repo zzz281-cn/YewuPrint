@@ -188,6 +188,16 @@ Windows 服务名为 `PrintHub`，以 `LocalService` 运行。安装目录为 `%
 | `web/build-wasm.mjs` | 网页开发、测试及构建前自动编译 WASM |
 | `src/bin/yewu-tools/` | 构建和验证安装包、发布网页、注册可选 Q5 验证服务 |
 
+## 提交署名
+
+本项目使用 Codex 辅助开发。新克隆的仓库可在根目录运行以下命令，启用本项目的共同作者署名。若已有自定义 Git 钩子，请先合并现有配置。
+
+```bash
+git config --local core.hooksPath .githooks
+```
+
+提交时会自动追加 `Co-authored-by: Codex <codex@openai.com>`，保留原作者和其他共同作者，已有相同邮箱的署名不会重复添加。
+
 ## 反馈与许可
 
 使用问题和功能建议请提交到 [Issues](https://github.com/zzz281-cn/YewuPrint/issues)。附图前请遮盖真实文件名、地址、条码和二维码。安全问题请按 [安全策略](SECURITY.md) 私密报告。
