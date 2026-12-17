@@ -10,7 +10,6 @@ export function estimate(items,copies,nup,duplex,skip=()=>false){
   const entries=items.map(item=>({...documentSettings(item),skip:Boolean(skip(item))}));
   return planPrint({kind:'estimate',items:entries,copies,nup,duplex});
 }
-export const changeNotice=(previous,selected)=>mediaRule({kind:'change',previous,selected});
 export function excess(paper,box,w,h){
   area(paper);
   return result(core.overflow(w,h,box.scale,box.cx,box.cy));

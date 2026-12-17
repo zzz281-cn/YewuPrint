@@ -502,7 +502,7 @@ async fn bootstrap(
         .filter(|name| queues.iter().any(|queue| &queue.name == name))
         .collect();
     let mut response = Json(
-        json!({"visual_crop":true,"layout_v2":true,"driver_layout":true,"version":env!("CARGO_PKG_VERSION"),"queues":queues,"default":null,"instance_id":desk.instance_id,"local":address.ip().is_loopback(),
+        json!({"page_copies":true,"collate":true,"page_crops":true,"visual_crop":true,"layout_v2":true,"driver_layout":true,"version":env!("CARGO_PKG_VERSION"),"queues":queues,"default":null,"instance_id":desk.instance_id,"local":address.ip().is_loopback(),
         "shared":shared, "lan_enabled":desk.lan,"lan_host":if desk.lan{lan_host()}else{None},
         "local_management":local_management, "recovery":if local_management {desk.store.recovery()} else {None},
         "configured_default":null,
@@ -923,7 +923,7 @@ async fn submit(
                     .bytes()
                     .await
                     .map_err(|error| bad(error.to_string()))?;
-                if bytes.len() > 4096 {
+                if bytes.len() > 32 * 1024 {
                     return Err(bad("打印设置过大。"));
                 }
                 config = Some(

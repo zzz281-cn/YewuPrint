@@ -377,12 +377,12 @@ input[type="search"].control, input[type="text"].control, input:not([type]).cont
 .check-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink); cursor: pointer; user-select: none; }
 .check-label input[type="checkbox"] {
   appearance: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   flex: none;
   margin: 0;
   border: 1.5px solid var(--muted);
-  border-radius: 16px;
+  border-radius: 5px !important;
   background: var(--surface);
   display: grid;
   place-items: center;

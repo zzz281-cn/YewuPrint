@@ -562,7 +562,7 @@ pub fn deliver(
     if let (Some(width), Some(height)) = (options.width, options.height) {
         if queue_link(name)?.is_q5() {
             let stats = usage(
-                options.indices(file.pages()?)?.len(),
+                options.output_indices(file.pages()?)?.len(),
                 options,
                 copies,
                 false,
@@ -577,7 +577,14 @@ pub fn deliver(
         }
     }
     let printer = Printer::open(name)?;
-    let (mode, repeat) = printer.devmode(options, copies)?;
+    // Explicit ordering is handled here. Never multiply the copies again in the driver.
+    let (mode, driver_repeat) =
+        printer.devmode(options, if options.collate.is_some() { 1 } else { copies })?;
+    let repeat = if options.collate.is_some() {
+        copies
+    } else {
+        driver_repeat
+    };
     let dc = Device::open(&printer.name, &mode)?;
     if let (Some(width), Some(height)) = (options.width, options.height) {
         let (reported_width, reported_height) = dc.physical_mm();
@@ -592,7 +599,7 @@ pub fn deliver(
             ));
         }
     }
-    let pages = options.indices(file.pages()?)?;
+    let pages = options.output_indices(file.pages()?)?;
     let per_side = usize::from(options.nup.max(1));
     let page_count = pages.len().div_ceil(per_side);
     let dev = unsafe { &*mode.as_ptr().cast::<DEVMODEW>() };
@@ -605,11 +612,6 @@ pub fn deliver(
         dc.physical_mm(),
         false,
     );
-    if repeat > 1 && duplex && page_count % 2 == 1 {
-        return Err(io::Error::other(
-            "此驱动无法同时应用多份和双面，请使用一份重试。",
-        ));
-    }
     let title = wide(title);
     let info = DOCINFOW {
         cbSize: size_of::<DOCINFOW>() as i32,
@@ -622,17 +624,19 @@ pub fn deliver(
     }
     let result = (|| {
         started(id as u32)?;
-        for _ in 0..repeat {
-            for side in pages.chunks(per_side) {
-                if unsafe { StartPage(dc.0) } <= 0 {
-                    return Err(win_error("无法开始打印页面"));
-                }
-                for (slot, &index) in side.iter().enumerate() {
-                    dc.paint(file.page(index)?, options, slot)?;
-                }
-                if unsafe { EndPage(dc.0) } <= 0 {
-                    return Err(win_error("页面交付失败"));
-                }
+        let order = side_order(page_count, repeat, duplex, options.collate.unwrap_or(true));
+        for side_index in order {
+            let start = side_index * per_side;
+            let side = pages.get(start..).unwrap_or_default();
+            let side = &side[..side.len().min(per_side)];
+            if unsafe { StartPage(dc.0) } <= 0 {
+                return Err(win_error("无法开始打印页面"));
+            }
+            for (slot, &index) in side.iter().enumerate() {
+                dc.paint(file.page(index)?, &options.for_page(index), slot)?;
+            }
+            if unsafe { EndPage(dc.0) } <= 0 {
+                return Err(win_error("页面交付失败"));
             }
         }
         Ok(())
@@ -645,6 +649,36 @@ pub fn deliver(
         return Err(win_error("Windows 打印作业交付失败"));
     }
     Ok((id as u32, stats))
+}
+
+// Repeat physical sheets, keeping both faces together. A sentinel side
+// pads an odd duplex document before the next copy starts.
+fn side_order(sides: usize, copies: u16, duplex: bool, collate: bool) -> Vec<usize> {
+    let faces = if duplex { 2 } else { 1 };
+    let sheets = sides.div_ceil(faces);
+    let copies = usize::from(copies);
+    let mut result = Vec::new();
+    for i in 0..sheets * copies {
+        let sheet = if collate { i % sheets } else { i / copies };
+        for face in 0..faces {
+            let side = sheet * faces + face;
+            if side < sides || i + 1 < sheets * copies {
+                result.push(side);
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn page_copy_order() {
+    assert_eq!(
+        side_order(2, 5, false, false),
+        [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+    );
+    assert_eq!(side_order(2, 3, false, true), [0, 1, 0, 1, 0, 1]);
+    assert_eq!(side_order(3, 2, true, true), [0, 1, 2, 3, 0, 1, 2]);
+    assert_eq!(side_order(3, 2, true, false), [0, 1, 0, 1, 2, 3, 2]);
 }
 
 fn q5_label(
@@ -665,10 +699,25 @@ fn q5_label(
         return Err(io::Error::other("请连接 Q5 并检查纸张，然后重新提交。"));
     }
     let mut raw = q5_setup(width, height, options.gap)?;
-    for index in options.indices(file.pages()?)? {
-        write_q5_page(&mut raw, file.page(index)?, options, copies, width, height)?;
+    let pages = options.indices(file.pages()?)?;
+    let collate = options.collate == Some(true) && pages.len() > 1;
+    for index in pages {
+        write_q5_page(
+            &mut raw,
+            file.page(index)?,
+            &options.for_page(index),
+            if !options.page_copies.is_empty() {
+                options.repetitions(index)
+            } else if collate {
+                1
+            } else {
+                copies
+            },
+            width,
+            height,
+        )?;
     }
-    printer.submit(title, &raw, started)
+    printer.submit_repeated(title, &raw, if collate { copies } else { 1 }, started)
 }
 
 fn q5_setup(width: f64, height: f64, gap: Option<f64>) -> io::Result<Vec<u8>> {
@@ -708,30 +757,16 @@ fn write_q5_page(
     );
     let row = dots_x.div_ceil(8) as usize;
     write!(raw, "CLS\r\nBITMAP 0,0,{row},{dots_y},0,")?;
-    let first = raw.len();
-    raw.resize(first + row * dots_y as usize, 255);
-    for y in 0..dots_y {
-        for x in 0..dots_x {
-            let (sx, sy) = (
-                (f64::from(x) + 0.5 - left) / image_x,
-                (f64::from(y) + 0.5 - top) / image_y,
-            );
-            if !(0.0..1.0).contains(&sx) || !(0.0..1.0).contains(&sy) {
-                continue;
-            }
-            let [r, g, b, a] = bitmap
-                .get_pixel(
-                    (sx * f64::from(bitmap.width())) as u32,
-                    (sy * f64::from(bitmap.height())) as u32,
-                )
-                .0;
-            let darkness = u32::from(a)
-                * (25500 - (30 * u32::from(r) + 59 * u32::from(g) + 11 * u32::from(b)));
-            if darkness >= 255 * 12750 {
-                raw[first + y as usize * row + x as usize / 8] &= !(0x80 >> (x % 8));
-            }
-        }
+    let raster = print_core::label::dots(
+        bitmap.as_raw(),
+        [bitmap.width() as usize, bitmap.height() as usize],
+        [dots_x as usize, dots_y as usize],
+        [left, top, image_x, image_y],
+    );
+    if raster.len() != row * dots_y as usize {
+        return Err(io::Error::other("标签点阵尺寸无效。"));
     }
+    raw.extend_from_slice(&raster);
     write!(raw, "\r\nPRINT 1,{copies}\r\n")?;
     Ok(())
 }

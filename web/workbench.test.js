@@ -38,8 +38,8 @@ test('actual size respects unprintable hardware margins',()=>{
 test('preflight checks the selected pages of each document including unpreviewed pages',async()=>{
   const visited=[],closed=[];
   const files=[{file:{name:'A'},pages:[2]},{file:{name:'B'},pages:[]}];
-  const result=await checkFiles(files,a4,opts,async file=>({
-    pdf:true,pages:3,dimensions:async n=>{visited.push(file.name+n);return n===3?label:a4;},
+  const result=await checkFiles(files,a4,{...opts,scaling:'actual'},async file=>({
+    pdf:true,pages:3,dimensions:async n=>{visited.push(file.name+n);return n===3?{width:330,height:400}:a4;},
     dispose:()=>closed.push(file.name)
   }),()=>{});
   assert.deepEqual(visited,['A2','B1','B2','B3']);
@@ -66,4 +66,11 @@ test('canceling preflight sends nothing and leaves no pending receipt',async()=>
 test('only watched jobs generate terminal notices, including uncertain delivery',()=>{
   const items=['queued','held','receiving','delivering','handed_off','failed','uncertain','canceled','failed'].map((status,id)=>({status,id}));
   assert.deepEqual(completed(new Set([0,1,2,3,4,5,6,7]),items).map(j=>j.id),[4,5,6,7]);
+});
+
+test('different paper size alone does not interrupt fit printing',async()=>{
+  const result=await checkFiles([{file:{name:'small'},pages:[1]}],a4,opts,async()=>({
+    pdf:true,dimensions:async()=>label,dispose(){}
+  }),()=>{});
+  assert.deepEqual(result.issues,[]);
 });

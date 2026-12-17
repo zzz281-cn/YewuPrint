@@ -79,8 +79,8 @@ export function batchSender({api,requestId,progress,received=()=>{},chooseBatch,
       try{sessionStorage.removeItem('yewu:incomplete');}catch{}
     }
     for(const {file} of files)await identify(file);
-    const items=files.map(({file,pages,crop,copies})=>({
-      identity:key(file,trial),name:file.name,pages,crop,copies,
+    const items=files.map(({file,pages,crop,page_crops,page_copies,copies})=>({
+      identity:key(file,trial),name:file.name,pages,crop,page_crops,page_copies,copies,
       selected:!trial&&groups.has(file),group:groups.get(file),nonce:String(requestId())
     }));
     const request={kind:'plan',settings,items,group:String(requestId())};

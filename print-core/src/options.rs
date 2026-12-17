@@ -6,11 +6,17 @@ use std::io;
 #[serde(default)]
 pub struct Options {
     pub pages: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collate: Option<bool>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub page_copies: std::collections::BTreeMap<u32, u16>,
     pub nup: u8,
     pub auto_rotate: bool,
     pub trim: bool,
     pub trial: bool,
     pub crop: Option<[f64; 4]>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub page_crops: std::collections::BTreeMap<u32, [f64; 4]>,
     pub paper: Option<u16>,
     pub landscape: Option<bool>,
     pub color: Option<bool>,
@@ -25,6 +31,12 @@ pub struct Options {
 }
 
 impl Options {
+    pub fn for_page(&self, index: u32) -> Self {
+        let mut page = self.clone();
+        page.crop = self.page_crops.get(&(index + 1)).copied().or(self.crop);
+        page
+    }
+
     pub fn indices(&self, count: u32) -> io::Result<Vec<u32>> {
         if self.pages.is_empty() {
             return Ok((0..count).collect());
@@ -34,18 +46,41 @@ impl Options {
         }
         Ok(self.pages.iter().map(|n| n - 1).collect())
     }
+    pub fn repetitions(&self, index: u32) -> u16 {
+        self.page_copies.get(&(index + 1)).copied().unwrap_or(1)
+    }
+    pub fn output_indices(&self, count: u32) -> io::Result<Vec<u32>> {
+        Ok(self
+            .indices(count)?
+            .into_iter()
+            .flat_map(|n| std::iter::repeat_n(n, self.repetitions(n) as usize))
+            .collect())
+    }
     pub fn validate(&self, _queue: &str) -> io::Result<()> {
         if !crate::valid_selection(&self.pages, 200) {
             return Err(io::Error::other("页码超出范围或重复。"));
         }
-        if self.crop.is_some_and(|[x, y, w, h]| {
-            !(x >= 0.
-                && y >= 0.
-                && w >= 0.01
-                && h >= 0.01
-                && x + w <= 1.000001
-                && y + h <= 1.000001)
-        }) {
+        if self
+            .page_copies
+            .iter()
+            .any(|(page, n)| !(1..=200).contains(page) || !(1..=99).contains(n))
+        {
+            return Err(io::Error::other("逐页份数必须为 1 到 99。"));
+        }
+        if self.page_crops.keys().any(|n| !(1..=200).contains(n))
+            || self
+                .crop
+                .iter()
+                .chain(self.page_crops.values())
+                .any(|&[x, y, w, h]| {
+                    !(x >= 0.
+                        && y >= 0.
+                        && w >= 0.01
+                        && h >= 0.01
+                        && x + w <= 1.000001
+                        && y + h <= 1.000001)
+                })
+        {
             return Err(io::Error::other("裁剪区域超出页面。"));
         }
         if !matches!(self.nup, 0 | 1 | 2 | 4)
@@ -85,6 +120,9 @@ impl Options {
 impl Options {
     pub fn validate_submission(&self, queue: &str, copies: u16) -> io::Result<()> {
         self.validate(queue)?;
+        if !self.page_copies.is_empty() && (copies != 1 || self.trial) {
+            return Err(io::Error::other("逐页份数不能叠加整份打印或试打。"));
+        }
         if !(1..=99).contains(&copies) {
             return Err(io::Error::other("打印份数必须在 1 到 99 之间。"));
         }
@@ -139,4 +177,27 @@ mod tests {
         };
         assert!(duplex.validate_q5(100., 30.).is_err());
     }
+}
+
+#[test]
+fn scoped_crop_uses_original_one_based_page_numbers() {
+    let mut opts = Options::default();
+    opts.page_crops.insert(2, [0.1, 0.2, 0.7, 0.6]);
+    assert_eq!(opts.for_page(0).crop, None);
+    assert_eq!(opts.for_page(1).crop, Some([0.1, 0.2, 0.7, 0.6]));
+    assert!(opts.validate_submission("Office", 1).is_ok());
+    opts.page_crops.insert(3, [0.9, 0.0, 0.5, 1.0]);
+    assert!(opts.validate_submission("Office", 1).is_err());
+}
+
+#[test]
+fn individual_page_counts() {
+    let mut o = Options::default();
+    o.page_copies.extend([(1, 5), (2, 2), (3, 3)]);
+    assert_eq!(o.output_indices(3).unwrap(), [0, 0, 0, 0, 0, 1, 1, 2, 2, 2]);
+    o.pages = vec![1, 3];
+    assert_eq!(o.output_indices(3).unwrap(), [0, 0, 0, 0, 0, 2, 2, 2]);
+    assert!(o.validate_submission("office", 2).is_err());
+    o.page_copies.insert(1, 100);
+    assert!(o.validate_submission("office", 1).is_err());
 }

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {estimate,excess,changeNotice,presetIssue} from './planning.js';
+import {estimate,excess,presetRule,presetIssue} from './planning.js';
 import {placement} from './print-state.js';
 import {sheetPages} from './layout.js';
 import {batchSender} from './batch.js';
@@ -24,12 +24,13 @@ test('left and bottom overflow respect printable margins',()=>{
   assert.deepEqual(excess(a,placement(a,100,60,'fit',-7,8),100,60),[7,0,0,8]);
   assert.deepEqual(excess(a,placement(a,100,60,'fit',0,0),100,60),[0,0,0,0]);
 });
-test('missing or resized driver forms block reuse, including default',()=>{
-  const a={id:'default',width:210,height:297};
-  assert.match(changeNotice(a),/不可用/);
-  assert.match(changeNotice(a,{...a,width:148}),/变为/);
-  assert.equal(changeNotice(a,{...a,width:210.00002}),'');
-  assert.equal(changeNotice({...a,id:'custom'},a),'');
+test('obsolete settings silently leave the current paper intact',()=>{
+  const device={forms:[{id:'9',width:210,height:297}],color:false,duplex:false};
+  for(const item of [{media:'gone'},{media:'9',invalid:{}}]){
+    const result=presetRule({kind:'restore',device,item});
+    assert.equal(result.fields,undefined);
+    assert.equal(result.warning,undefined);
+  }
 });
 test('preset checks dimensions and duplex availability',()=>{
   const forms=[{id:'9',width:210,height:297}];

@@ -58,3 +58,12 @@ test('workbench handles saved labels, printer capabilities and trial dispatch to
   assert.equal(settings.options.rotation,90);
   assert.deepEqual(documents[0].pages,[2]);
 });
+
+test('Q5 preview preserves a thin black rule and skips transparent ink',async()=>{
+  const {core,input,args}=await import('./core.js');
+  const rgba=new Uint8Array(32).fill(255);
+  rgba.fill(0,0,3);rgba.fill(0,16,20);
+  input(rgba);args([0,0,2,1]);
+  assert.equal(core.label_dots(8,1,2,1),1);
+  assert.equal(new Uint8Array(core.memory.buffer,core.output(),1)[0],0x7f);
+});

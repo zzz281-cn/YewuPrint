@@ -56,6 +56,7 @@ const a4Paper=caps=>mediaRule({kind:'a4',caps});
 export function mountProduct(workbench) {
   let boot;
   let selection;
+  let currentCaps = null;
   let selecting = 0;
   let connecting = 0;
   let readyQueue, readingQueue;
@@ -73,7 +74,7 @@ export function mountProduct(workbench) {
   const reports=mountReports(renderJobs);
   let capsKey;
   const sender=batchSender({api,requestId,received,preflight:workbench.preflight,
-    ready:name=>name===readyQueue && name===selection && workbench.ready() && !workbench.blocked(),
+    ready:name=>name===readyQueue && name===selection && workbench.ready(),
     chooseBatch:workbench.chooseBatch,progress(i,n,name){
     $('#send-label').textContent='正在提交 '+i+' / '+n;
     $('#submit-state').textContent='第 '+i+' 个文件';
@@ -204,7 +205,7 @@ export function mountProduct(workbench) {
     const revision = ++selecting;
     readingQueue=name?revision:null;
     const preserve = Boolean(name && readyQueue === name);
-    if (!preserve) {readyQueue = undefined;capsKey=undefined;}
+    if (!preserve) {readyQueue = undefined;capsKey=undefined;currentCaps=null;}
     selection = name;
     if(!preserve){$('#queue-state').textContent=name?'正在读取':'';setTone('#queue-state',name?'info':'');}
     if(!name)$('#choose-printer').hidden=boot.queues.length===0;
@@ -225,6 +226,7 @@ export function mountProduct(workbench) {
     try {
       const caps = capabilities ?? await api('printers/' + encodeURIComponent(name),{current:()=>revision===selecting});
       if (revision !== selecting) return;
+      currentCaps = caps;
       if (caps.offline) {
         // Invalidate the stale scan without touching saved sharing preferences.
         discovered = discovered.filter(d => d.queue !== name);
@@ -255,8 +257,8 @@ export function mountProduct(workbench) {
         workbench.setCapabilities({ ...caps, label, papers: forms }, preserve && !office);
         capsKey=fingerprint;
       }
-      $('#submit-state').textContent = workbench.blocked()?'请核对纸张':'可以打印';
-      setTone('#submit-state', workbench.blocked() ? 'warning' : 'success');
+      $('#submit-state').textContent = '可以打印';
+      setTone('#submit-state', 'success');
     } catch (error) {
       if (revision !== selecting) return;
       if(error.status===503||error.name==='TimeoutError'){waiting();return;}
@@ -758,6 +760,15 @@ export function mountProduct(workbench) {
 
   async function submit(files,settings) {
     if(sending||!selection||selection!==settings.printer||selection!==readyQueue)return;
+    if(!boot.page_copies&&files.some(f=>f.page_copies)&&!settings.options.trial){
+      showMessage('#submit-error','请更新主机后使用逐页份数。');return;
+    }
+    if(settings.options.collate!=null&&!boot.collate){
+      showMessage('#submit-error','请先更新打印服务，以支持多份打印顺序。');return;
+    }
+    if(!boot.page_crops && files.some(f=>f.page_crops)){
+      showMessage('#submit-error','主机不支持分页面裁剪，请先更新打印服务。');return;
+    }
     if(!boot.visual_crop && files.some(f=>f.crop)){
       showMessage('#submit-error','主机需要 v1.8.0 才能应用裁剪。');return;
     }
@@ -774,7 +785,7 @@ export function mountProduct(workbench) {
       document.querySelector('[data-job-filter="active"]').click();
       location.hash='jobs';
     }catch(error){showMessage('#submit-error',error.message);showMessage('#receipt','提交中断，请核对本批次状态。');}
-    finally{sending=false;$('#submit-state').textContent=workbench.blocked()?'请核对纸张':'可以打印';workbench.refresh();}
+    finally{sending=false;$('#submit-state').textContent='可以打印';workbench.refresh();}
   }
 
   $('#refresh-devices').addEventListener('click', async () => {
@@ -956,6 +967,7 @@ export function mountProduct(workbench) {
     get driverLayout() { return boot?.driver_layout; },
     layout(name, query) { return api('printers/' + encodeURIComponent(name) + '/layout?' + query); },
     get online() { return Boolean(boot); },
+    get caps() { return currentCaps; },
     get landscape() { return landscape; },
     get sending() { return sending; },
     selectQueue:choose,

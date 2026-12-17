@@ -218,10 +218,6 @@ enum Request {
         width: f64,
         height: f64,
     },
-    Change {
-        previous: Option<Form>,
-        selected: Option<Form>,
-    },
     Profile {
         selected: Option<Form>,
         mode: String,
@@ -250,10 +246,6 @@ pub fn dispatch(data: Value) -> Result<Value, String> {
             width,
             height,
         } => matching(&forms, width, height),
-        Request::Change { previous, selected } => previous
-            .map(|p| change(&p, selected.as_ref()))
-            .unwrap_or_default()
-            .into(),
         Request::Profile {
             selected,
             mode,

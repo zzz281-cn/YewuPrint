@@ -1,12 +1,15 @@
+import {mountCropStage} from './crop-stage.js';
+import {trimBounds} from './layout.js';
+import {pageNumbers} from './print-state.js';
 import {core,compiled,result as values} from './core.js';
-import {distance, fullPage, paperCorners, rectifyPixels, validQuad} from './geometry.js';
+import {fullPage, paperCorners, rectifyPixels, validQuad} from './geometry.js';
 const $=s=>document.querySelector(s);
 const create=(w,h)=>{
   const canvas=document.createElement('canvas');
   canvas.width=Math.max(1,Math.round(w));canvas.height=Math.max(1,Math.round(h));
   return canvas;
 };
-const clamp=n=>Math.min(1,Math.max(0,n));
+
 
 let rulerKey='';
 export function drawRulers(paper,width,height){
@@ -131,30 +134,105 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     if(!drag&&!pinch)zoomAt(next,e.clientX,e.clientY);
   },{passive:false});
   const dialog=$('#photo-tools'),stage=$('#edit-canvas'),tip=$('#photo-tip');
-  let image,q,photo,original,edited,corner,warped;
-  function draw(){
-    const img=edited||image;
-    const scale=Math.min(1,1200/Math.max(img.width,img.height));
-    stage.width=Math.round(img.width*scale);stage.height=Math.round(img.height*scale);
-    const ctx=stage.getContext('2d'),w=stage.width,h=stage.height;
-    ctx.drawImage(img,0,0,w,h);
-    $('#photo-preview').textContent=edited?'继续调整':'查看效果';
-    if(edited)return;
-    const unit=Math.max(1,w/Math.max(1,stage.clientWidth));
-    ctx.beginPath();ctx.rect(0,0,w,h);ctx.moveTo(q[0][0]*w,q[0][1]*h);
-    for(const [x,y] of q)ctx.lineTo(x*w,y*h);
-    ctx.closePath();ctx.fillStyle='rgba(0,0,0,.36)';ctx.fill('evenodd');
-    ctx.lineWidth=2*unit;ctx.strokeStyle='#0071e3';ctx.stroke();
-    for(const [x,y] of q){
-      ctx.beginPath();ctx.arc(x*w,y*h,9*unit,0,Math.PI*2);ctx.fillStyle='white';ctx.fill();ctx.stroke();
+  let image,q,photo,original,edited,warped;
+  let number,physical,ratio,smart=false;
+  const unit=$('#crop-unit'),lock=$('#crop-lock'),range=$('#crop-range'),custom=$('#crop-custom');
+  const margins=['上','下','左','右'].map((side,i)=>{
+    const label=document.createElement('label');
+    label.textContent=side+'边距';
+    const input=document.createElement('input');
+    input.type='number';input.min='0';input.step='0.001';input.className='control';
+    const adjust=(text,delta)=>{
+      const b=document.createElement('button');
+      b.type='button';b.textContent=text;b.className='button-subtle';
+      b.setAttribute('aria-label',(delta>0?'增加':'减少')+side+'边距');
+      b.onclick=()=>setMargin(i,+input.value+delta/+unit.value);
+      return b;
+    };
+    input.setAttribute('aria-label',side+'边距');
+    input.onchange=()=>setMargin(i,+input.value);
+    label.append(adjust('−',-1),input,adjust('+',1));
+    $('#crop-margins').append(label);
+    return input;
+  });
+  function rectangle(x,y,w,h,automatic=false){
+    if(w<.01||h<.01||x<0||y<0||x+w>1.000001||y+h>1.000001){
+      tip.textContent='边距过大，请保留有效的裁剪范围。';sync();return;
     }
+    q=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+    warped=false;edited=null;smart=automatic;draw();return true;
   }
+  function sync(){
+    const [x,y,w,h]=box();
+    const [a,b]=physical;
+    [y*b,(1-y-h)*b,x*a,(1-x-w)*a].forEach((v,i)=>{
+      margins[i].value=Math.max(0,v/unit.value).toFixed(3);
+    });
+    $('#crop-margins').inert=warped||!!edited||!!pending;
+    lock.disabled=warped||!!edited;
+    $('#crop-smart').setAttribute('aria-pressed',String(smart));
+    $('#crop-manual').setAttribute('aria-pressed',String(!smart&&!warped));
+  }
+  function setMargin(i,value){
+    let [x,y,w,h]=box();
+    const v=Math.max(0,value)*unit.value/physical[i<2?1:0];
+    if(i===0){h+=y-v;y=v;}
+    if(i===1)h=1-y-v;
+    if(i===2){w+=x-v;x=v;}
+    if(i===3)w=1-x-v;
+    if(lock.checked){
+      if(i<2){const next=h*ratio;x=Math.max(0,Math.min(1-next,x+(w-next)/2));w=next;}
+      else{const next=w/ratio;y=Math.max(0,Math.min(1-next,y+(h-next)/2));h=next;}
+    }
+    rectangle(x,y,w,h);
+  }
+  lock.onchange=()=>{ratio=box()[2]/box()[3];};
+  unit.onchange=sync;
+  range.onchange=()=>{custom.hidden=range.value!=='custom';};
+  $('#crop-manual').onclick=()=>{if(pending)return;if(warped)reset();smart=false;edited=null;draw();};
+  $('#crop-smart').onclick=()=>{
+    if(pending)return;
+    const {width:w,height:h}=image;
+    const box=trimBounds(image.getContext('2d').getImageData(0,0,w,h).data,w,h);
+    if(!box){tip.textContent='未检测到内容，请手动选区。';return;}
+    const l=Math.max(0,box.x-4),t=Math.max(0,box.y-4);
+    lock.checked=false;
+    if(!rectangle(l/w,t/h,(Math.min(w,box.x+box.w+4)-l)/w,(Math.min(h,box.y+box.h+4)-t)/h,true))return;
+    editor.fit();tip.textContent='已按当前页内容框选，请核对边缘。多页按相同比例裁剪。';
+  };
+  function saveCrop(item,bounds){
+    if(bounds[2]<.01||bounds[3]<.01)throw Error('选区过小，请扩大范围。');
+    const full=bounds.join(',')==='0,0,1,1';
+    if(photo||range.value==='all'){
+      item.crop=full?null:bounds;delete item.page_crops;return;
+    }
+    const pages=Array.from({length:item.pages},(_,i)=>i+1);
+    if(range.value==='custom'&&!custom.value.trim())throw Error('请输入页码。');
+    const selected=range.value==='current'?[number]:range.value==='custom'?pageNumbers(custom.value,item.pages):
+      pages.filter(n=>n%2===(range.value==='odd'?1:0));
+    if(!selected.length)throw Error('所选范围没有页面。');
+    const map={...item.page_crops};
+    if(item.crop)for(const n of pages)map[n]??=item.crop;
+    for(const n of selected){if(full)delete map[n];else map[n]=bounds;}
+    item.crop=null;
+    item.page_crops=Object.keys(map).length?map:undefined;
+  }
+
+  const editor=mountCropStage(stage,()=>({
+    image,q,edited,physical,warped,pending,smart,ratio:lock.checked?ratio:null
+  }),(next,restore)=>{
+    q=next.q;smart=next.smart;warped=next.warped;edited=null;
+    if(restore){lock.checked=false;tip.textContent='已恢复选区。';}
+    draw();
+  });
+  function draw(){sync();editor.render();}
   function reset(){
-    edited=null;warped=false;q=fullPage();
-    tip.textContent=photo?'拖动四角框选文档，可自动检测纸面。':'拖动对角裁剪，范围应用于当前文件的所有页面。';
+    edited=null;warped=false;smart=false;lock.checked=false;q=fullPage();
+    tip.textContent='拖动框选，拖框内移动，按住 Shift 可重新框选。滚轮缩放，双击复位。';
     draw();
   }
   function detect(){
+    smart=false;lock.checked=false;
     const factor=Math.min(1,480/Math.max(image.width,image.height));
     const thumb=create(image.width*factor,image.height*factor),ctx=thumb.getContext('2d');
     ctx.drawImage(image,0,0,thumb.width,thumb.height);
@@ -194,7 +272,7 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     }
   }
   async function result(){
-    if(!validQuad(q))throw Error('请调整四角，避免交叉或重叠。');
+    if(warped&&!validQuad(q))throw Error('请调整四角，避免交叉或重叠。');
     if(!warped)return cropContent({bitmap:image},box()).bitmap;
     tip.textContent='正在纠偏…';
     const pixels=image.getContext('2d').getImageData(0,0,image.width,image.height);
@@ -204,43 +282,20 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     const out=create(data.width,data.height);
     out.getContext('2d').putImageData(data,0,0);return out;
   }
-  const xy=e=>{
-    const rect=stage.getBoundingClientRect();
-    return [clamp((e.clientX-rect.left)/rect.width),clamp((e.clientY-rect.top)/rect.height)];
-  };
-  stage.onpointerdown=e=>{
-    if(edited||pending)return;
-    const pt=xy(e);corner=q.map((v,i)=>[distance(pt,v),i]).sort((a,b)=>a[0]-b[0])[0][1];
-    stage.setPointerCapture(e.pointerId);
-  };
-  stage.onpointermove=e=>{
-    if(corner==null||edited||pending)return;
-    const [x,y]=xy(e);
-    if(photo&&warped){q[corner]=[x,y];}
-    else{
-      const [a,b]=q[(corner+2)%4];
-      const u=corner===0||corner===3?Math.min(a-.01,x):Math.max(a+.01,x);
-      const v=corner<2?Math.min(b-.01,y):Math.max(b+.01,y);
-      const l=Math.min(a,u),r=Math.max(a,u),t=Math.min(b,v),bottom=Math.max(b,v);
-      q=[[l,t],[r,t],[r,bottom],[l,bottom]];
-    }
-    draw();
-  };
-  stage.onlostpointercapture=()=>{corner=null;};
-  $('#photo-auto').onclick=()=>{if(pending)return;detect();warped=true;};
+  $('#photo-auto').onclick=()=>{if(pending)return;detect();};
   $('#photo-preview').onclick=async()=>{
     if(pending)return;
-    try{edited=edited?null:await result();draw();}
+    try{edited=edited?null:await result();editor.fit();draw();}
     catch(e){if(dialog.open&&e.name!=='AbortError')tip.textContent=e.message;}
   };
-  $('#photo-reset').onclick=()=>{cancelWarp();reset();};
+  $('#photo-reset').onclick=()=>{cancelWarp();reset();editor.fit();};
   $('#photo-close').onclick=()=>dialog.close();
   dialog.onclose=()=>{cancelWarp();image=original=edited=null;stage.width=1;};
   $('#photo-use').onclick=async()=>{
     if(pending||source().item!==original||busy())return;
     const item=original;
     try{
-      if(!validQuad(q))throw Error('请调整四角，避免交叉或重叠。');
+      if(warped&&!validQuad(q))throw Error('请调整四角，避免交叉或重叠。');
       if(warped){
         const out=edited||await result();
         const blob=await new Promise(resolve=>out.toBlob(resolve,'image/jpeg',.96));
@@ -249,17 +304,19 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
         dialog.close();await change(file,item);
       }else{
         const bounds=box();
-        item.crop=bounds.join(',')==='0,0,1,1'?null:bounds;
+        saveCrop(item,bounds);
         dialog.close();apply();
       }
     }catch(e){if(dialog.open&&e.name!=='AbortError')tip.textContent=e.message;}
   };
   async function open(auto=false){
-    const {item,page}=source();
+    const {item,page,number:current}=source();
     if(!item||busy())return;
     const content=await page();
     if(item!==source().item)return;
-    original=item;
+    original=item;number=current;physical=[content.width,content.height];
+    range.value='current';range.options[0].textContent='当前页 · '+number;
+    custom.hidden=true;custom.value='';$('#crop-pages').hidden=item.pages<2;
     photo=!(item.file.type==='application/pdf'||/\.pdf$/i.test(item.file.name));
     const img=content.bitmap,scale=Math.min(1,3000/Math.max(img.width,img.height));
     image=create(img.width*scale,img.height*scale);
@@ -268,10 +325,12 @@ export function mountPreviewTools({source,change,apply,zoom,move,busy,moving}){
     $('#photo-auto').hidden=!photo;
     $('#photo-title').textContent=photo?'裁剪与纠偏':'裁剪文档';
     dialog.showModal();reset();
-    if(item.crop){
-      const [x,y,w,h]=item.crop;q=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];draw();
+    const saved=item.page_crops?.[number]??item.crop;
+    if(saved){
+      const [x,y,w,h]=saved;q=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];draw();
     }
-    if(auto&&photo){detect();warped=true;}
+    editor.start();draw();
+    if(auto&&photo)detect();
   }
   $('#edit-media').onclick=()=>open().catch(()=>{
     const err=$('#file-error');

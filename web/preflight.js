@@ -11,16 +11,16 @@ export function inspectPage(content,paper,options,slot=0,isPdf=true){
 export async function checkFiles(files,paper,options,open,progress){
   const issues=[];
   let clipped=false;
-  for(const [index,{file,crop,pages}] of files.entries()){
+  for(const [index,{file,crop,page_crops,pages}] of files.entries()){
     const doc=await open(file);
     try {
       const selected=pages.length?pages:Array.from({length:doc.pages},(_,i)=>i+1);
       for(const [i,n] of selected.entries()){
         progress(n,index,files.length);
-        const content=await doc.dimensions(n,crop,options.trim);
+        const content=await doc.dimensions(n,page_crops?.[n]??crop,options.trim);
         const result=inspectPage(content,paper,options,i%options.nup,doc.pdf);
         const spill=result.edges.some(Boolean);
-        if(!spill && !result.mismatch)continue;
+        if(!spill)continue;
         clipped ||= spill;
         const reason=[result.mismatch?'原稿 '+sizeText(content):'',spill?'超出可打印区 '+edgeText(result.edges):''].filter(Boolean);
         issues.push(file.name+' · 第 '+n+' 页\n'+reason.join('，'));

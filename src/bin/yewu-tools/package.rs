@@ -124,6 +124,18 @@ fn licenses(out: &Path) -> Result<()> {
         Path::new("web/node_modules/pdfjs-dist/LICENSE"),
         &target.join("pdfjs-dist.txt"),
     )?;
+    for folder in ["standard_fonts", "cmaps", "wasm"] {
+        for entry in fs::read_dir(Path::new("web/node_modules/pdfjs-dist").join(folder))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("LICENSE") {
+                fs::copy(
+                    entry.path(),
+                    target.join(format!("pdfjs-{folder}-{name}.txt")),
+                )?;
+            }
+        }
+    }
     let mut list =
         format!("YewuPrint v{VERSION}\r\nPDF.js (Apache-2.0)\r\nqrcode-generator (MIT)\r\n\r\n");
     for package in dependencies()? {

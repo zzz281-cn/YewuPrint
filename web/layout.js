@@ -28,9 +28,9 @@ export function trimPage(content) {
   if(trimmed.has(content)) return trimmed.get(content);
   const {bitmap}=content;
   const stage=document.createElement('canvas');
-  const factor=Math.min(1,2400/Math.max(bitmap.width,bitmap.height));
-  const w=stage.width=Math.max(1,Math.round(bitmap.width*factor));
-  const h=stage.height=Math.max(1,Math.round(bitmap.height*factor));
+  const factor=Math.min(1,Math.sqrt(9000000/(bitmap.width*bitmap.height)));
+  const w=stage.width=Math.max(1,Math.floor(bitmap.width*factor));
+  const h=stage.height=Math.max(1,Math.floor(bitmap.height*factor));
   const ctx=stage.getContext('2d',{willReadFrequently:true});
   ctx.drawImage(bitmap,0,0,w,h);
   const box=trimBounds(ctx.getImageData(0,0,w,h).data,w,h);

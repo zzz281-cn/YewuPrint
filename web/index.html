@@ -73,9 +73,8 @@
           <div class="panel-heading">
             <div class="heading-group"><span class="heading-icon" data-icon="file"></span><h2 id="preview-title">文件预览</h2></div>
             <div class="toolset">
-              <button class="button-subtle press" id="templates" type="button" hidden><span data-icon="tag"></span><span>标签模板</span></button>
-              <button class="button-subtle press" id="pages-button" type="button" hidden><span data-icon="jobs"></span><span id="pages-button-label">打印范围</span></button>
-              <button class="button-subtle press" id="edit-media" type="button" hidden><span data-icon="crop"></span><span id="edit-media-label">裁剪</span></button>
+              <button class="button-subtle press" id="open-overlay" type="button" hidden><span data-icon="edit"></span><span>编辑</span><span id="overlay-badge" class="pill pill-compact" data-tone="info" hidden></span></button>
+              <button class="button-subtle press" id="run-preflight" type="button" hidden><span data-icon="check"></span><span>校对</span></button>
               <span id="preview-kind" class="pill">示例文档</span>
             </div>
           </div>
@@ -110,6 +109,13 @@
                 <button type="button" class="button-subtle press" id="center-print">居中</button>
               </div>
               <span class="view-tools">
+                <span class="select-wrap content-scope" id="content-scope-wrap" hidden>
+                  <select id="content-annotations" class="control press" aria-label="打印内容">
+                    <option value="yes">文档与标注</option>
+                    <option value="no">仅文档</option>
+                  </select>
+                  <i data-icon="down"></i>
+                </span>
                 <span class="select-wrap preview-zoom">
                   <select id="preview-zoom" class="control press" aria-label="预览倍率">
                     <option value="1">适应窗口</option>
@@ -165,9 +171,15 @@
             </div>
             <div id="clip-warning" role="status" hidden><span class="warn-text"></span><button type="button" id="fix-clip" class="press button-subtle">适应并居中</button></div>
             <div class="stage-controls" aria-label="预览页码">
-              <button id="prev-page" class="icon-button press" type="button" aria-label="上一页" data-icon="left" disabled></button>
-              <output id="page-count">1 / 1</output>
-              <button id="next-page" class="icon-button press" type="button" aria-label="下一页" data-icon="right" disabled></button>
+              <button id="first-page" class="icon-button press" type="button" aria-label="首页" title="首页" data-icon="first" disabled></button>
+              <button id="prev-page" class="icon-button press" type="button" aria-label="上一页" title="上一页" data-icon="left" disabled></button>
+              <span class="page-jump-wrap">
+                <input id="page-jump" class="press" type="number" min="1" value="1" aria-label="当前页码">
+                <span class="muted">/</span>
+                <output id="page-count">1</output>
+              </span>
+              <button id="next-page" class="icon-button press" type="button" aria-label="下一页" title="下一页" data-icon="right" disabled></button>
+              <button id="last-page" class="icon-button press" type="button" aria-label="末页" title="末页" data-icon="last" disabled></button>
             </div>
           </div>
           <div id="filmstrip" aria-label="文件缩略图" hidden></div>
@@ -184,17 +196,153 @@
             </div>
           </div>
             <div class="settings-fields">
-              <label class="field device-field">
-                <span class="field-head"><span>打印机</span><small id="queue-state" class="pill pill-compact"></small></span>
-                <span class="select-wrap select-device"><i data-icon="printer" id="device-icon"></i><select id="device-select" autocomplete="off" class="control press">
-                  <option value="office">办公打印机 · IPP</option>
-                  <option value="label">汉印 Q5 · USB</option>
+              <div class="device-copies-row">
+                <div class="field device-field">
+                  <span class="field-head">
+                    <label for="device-select">打印机</label>
+                    <span class="field-head-actions">
+                      <small id="queue-state" class="pill pill-compact"></small>
+                      <button type="button" class="button-subtle press" id="properties">属性</button>
+                    </span>
+                  </span>
+                  <span class="select-wrap select-device"><i data-icon="printer" id="device-icon"></i><select id="device-select" autocomplete="off" class="control press">
+                    <option value="office">办公打印机 · IPP</option>
+                    <option value="label">汉印 Q5 · USB</option>
+                  </select><i data-icon="down"></i></span>
+                </div>
+                <div class="field copies-field">
+                  <div class="field-head copies-heading">
+                    <label for="copies" id="copies-label">份数</label>
+                    <label class="check-label" title="勾选按整份打印，不勾选则逐张重复"><input type="checkbox" id="collate" class="press" aria-describedby="copy-order">逐份打印</label>
+                  </div>
+                  <div class="stepper">
+                    <button id="copy-minus" class="icon-button press" type="button" aria-label="减少份数" data-icon="minus"></button>
+                    <input id="copies" type="number" class="press" aria-label="打印份数" min="1" max="99" inputmode="numeric" value="1">
+                    <button id="copy-plus" class="icon-button press" type="button" aria-label="增加份数" data-icon="plus"></button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="quick-range">页面范围</label>
+                <span class="select-wrap"><select class="control" id="quick-range" aria-label="页面范围">
+                  <option value="all">全部页面</option><option value="current">当前页面</option><option value="view">当前视图</option><option value="odd">仅奇数页</option><option value="even">仅偶数页</option><option value="custom">指定页码</option>
                 </select><i data-icon="down"></i></span>
-              </label>
-              <label class="field media-field">
-                <span>纸张</span>
+              </div>
+              <div class="field">
+                <span class="field-head">
+                  <label for="page-parity">奇偶页</label>
+                  <label class="check-label"><input class="press" id="reverse-order" type="checkbox"> 逆序</label>
+                </span>
+                <span class="select-wrap">
+                  <select class="control" id="page-parity" aria-label="奇偶筛选">
+                    <option value="all">全部</option>
+                    <option value="odd">奇数页</option>
+                    <option value="even">偶数页</option>
+                  </select>
+                  <i data-icon="down"></i>
+                </span>
+              </div>
+              <input class="control range-custom-input" autocomplete="off" id="quick-pages" aria-label="页码选择" placeholder="输入页码，如 1, 3-5" hidden>
+
+              <div class="field mode-tabs-col">
+                <span>打印方式</span>
+                <div class="segmented mode-tabs" id="print-mode-tabs" role="tablist" aria-label="打印方式">
+                  <button class="press" type="button" data-print-mode="size" role="tab" aria-selected="true">大小</button>
+                  <button class="press" type="button" data-print-mode="nup" role="tab" aria-selected="false">多页</button>
+                  <button class="press" type="button" data-print-mode="booklet" role="tab" aria-selected="false">小册子</button>
+                </div>
+              </div>
+              <div class="field mode-main-col">
+                <div class="mode-panel" id="mode-panel-size">
+                  <label for="scaling">缩放</label>
+                  <span class="select-wrap">
+                    <select id="scaling" class="control press" aria-label="缩放方式">
+                      <option value="fit">适应纸张</option>
+                      <option value="actual">实际大小</option>
+                      <option value="shrink">缩小过大页面</option>
+                      <option value="fill">填满纸张</option>
+                      <option value="custom">自定义比例</option>
+                    </select>
+                    <i data-icon="down"></i>
+                  </span>
+                </div>
+                <div class="mode-panel" id="mode-panel-nup" hidden>
+                  <label for="nup">每面页数</label>
+                  <span class="select-wrap">
+                    <select class="control press" id="nup">
+                      <option value="1">1 页</option>
+                      <option value="2">2 页</option>
+                      <option value="4">4 页</option>
+                      <option value="6">6 页</option>
+                      <option value="9">9 页</option>
+                    </select>
+                    <i data-icon="down"></i>
+                  </span>
+                </div>
+                <div class="mode-panel" id="mode-panel-booklet" hidden>
+                  <label for="booklet-subset">打印面</label>
+                  <span class="select-wrap">
+                    <select class="control press" id="booklet-subset">
+                      <option value="both">双面（全部）</option>
+                      <option value="front">仅正面</option>
+                      <option value="back">仅背面</option>
+                    </select>
+                    <i data-icon="down"></i>
+                  </span>
+                </div>
+              </div>
+              <div class="mode-sub-row" id="custom-scale-row" hidden>
+                <span class="muted">缩放比例</span>
+                <label class="custom-scale-wrap">
+                  <input id="custom-scale" class="control press" type="number" min="10" max="400" step="5" value="100" aria-label="自定义缩放百分比">
+                  <span>%</span>
+                </label>
+              </div>
+              <div class="mode-sub-row" id="mode-sub-nup" hidden>
+                <label class="inline-select">
+                  <span>顺序</span>
+                  <span class="select-wrap">
+                    <select class="control press" id="nup-order">
+                      <option value="row">横向优先</option>
+                      <option value="col">纵向优先</option>
+                    </select>
+                    <i data-icon="down"></i>
+                  </span>
+                </label>
+                <label class="check-label"><input class="press" id="nup-border" type="checkbox"> 绘制边框</label>
+              </div>
+              <div class="mode-sub-row" id="mode-sub-booklet" hidden>
+                <label class="inline-select">
+                  <span>装订边</span>
+                  <span class="select-wrap">
+                    <select class="control press" id="booklet-binding">
+                      <option value="left">左侧装订</option>
+                      <option value="right">右侧装订</option>
+                    </select>
+                    <i data-icon="down"></i>
+                  </span>
+                </label>
+              </div>
+
+              <div class="field media-field">
+                <span class="field-head">
+                  <label for="media-select">纸张</label>
+                  <button type="button" class="button-subtle press" id="open-margins">边距 · <span id="margin-badge">默认</span></button>
+                </span>
                 <span class="select-wrap"><select id="media-select" class="control press"></select><i data-icon="down"></i></span>
-              </label>
+              </div>
+              <div class="field direction-field">
+                <span class="field-head"><span id="direction-label">方向</span><small id="auto-direction-note" hidden></small></span>
+                <div class="segmented" id="office-direction" role="group" aria-label="纸张方向">
+                  <button class="press" type="button" data-direction="auto" aria-pressed="false"><span aria-hidden="true">↻</span>自动</button>
+                  <button class="press" type="button" data-direction="portrait" aria-pressed="true"><span data-icon="portrait"></span>纵向</button>
+                  <button class="press" type="button" data-direction="landscape" aria-pressed="false"><span data-icon="landscape"></span>横向</button>
+                </div>
+                <label class="select-wrap" id="label-direction" hidden><select id="rotation" class="control press" aria-label="内容旋转">
+                  <option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>
+                </select><i data-icon="down"></i></label>
+              </div>
               <div id="custom-media" class="custom-media" hidden>
                 <label>卷宽（mm）<input id="media-width" class="control press" type="number" min="20" max="104" step="0.1" value="100"></label>
                 <label>走纸长（mm）<input id="media-length" class="control press" type="number" min="20" max="200" step="0.1" value="30"></label>
@@ -204,83 +352,75 @@
                   </select><i data-icon="down"></i></span>
                 </label>
               </div>
-              <div class="field">
-                <span id="direction-label">方向</span>
-                <div class="segmented" id="office-direction" role="group" aria-label="纸张方向">
-                  <button class="press" type="button" data-direction="portrait" aria-pressed="true"><span data-icon="portrait"></span>纵向</button>
-                  <button class="press" type="button" data-direction="landscape" aria-pressed="false"><span data-icon="landscape"></span>横向</button>
-                </div>
-                <label class="select-wrap" id="label-direction" hidden><select id="rotation" class="control press" aria-label="内容旋转">
-                  <option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>
-                </select><i data-icon="down"></i></label>
-              </div>
-              <label class="field"><span>缩放</span><span class="select-wrap"><select id="scaling" class="control press">
-                <option value="fit">适应纸张</option><option value="actual">实际大小</option><option value="fill">填满纸张</option>
-              </select><i data-icon="down"></i></span></label>
               <label class="field" id="color-field" hidden><span>色彩</span><span class="select-wrap"><select id="color" class="control press">
                 <option value="">驱动默认</option><option value="true">彩色</option><option value="false">黑白</option>
               </select><i data-icon="down"></i></span></label>
               <label class="field" id="duplex-field" hidden><span>单双面</span><span class="select-wrap"><select id="duplex" class="control press">
                 <option value="">驱动默认</option><option value="true">双面（长边）</option><option value="false">单面</option>
               </select><i data-icon="down"></i></span></label>
-              <details class="position-disclosure" id="position-disclosure">
-                <summary class="press">
-                  <span>位置微调（mm）</span>
-                  <span class="position-summary-meta">
-                    <span id="position-summary" class="pill pill-compact" data-tone="muted">居中</span>
-                    <i data-icon="down"></i>
-                  </span>
-                </summary>
-                <fieldset class="position-fields">
-                  <legend class="visually-hidden">位置微调（mm）</legend>
-                  <div class="position-header">
-                    <div class="position-actions">
-                      <button id="save-position" class="button-subtle press" type="button" title="保存为此打印机默认位置">存为默认</button>
-                      <button id="reset-position" class="button-subtle press" type="button">归零</button>
-                    </div>
+
+              <button type="button" class="settings-trigger press" id="content-disclosure" aria-controls="content-options" aria-expanded="false">
+                  <span>内容排版</span>
+                  <span class="disclosure-meta"><span id="content-summary" class="pill pill-compact" data-tone="muted">居中</span><i data-icon="down"></i></span>
+                </button>
+              <section class="settings-popup" hidden id="content-options" aria-label="内容排版">
+                <div class="popup-head"><h3>内容排版</h3><button class="button-subtle" type="button" data-close-options>完成</button></div>
+                <div class="content-toggles">
+                    <label class="check-label"><input class="press" id="auto-center" type="checkbox" checked> 自动居中</label>
+                    <label class="check-label"><input class="press" id="auto-rotate" type="checkbox"> 自动旋转</label>
+                    <label class="check-label"><input class="press" id="trim" type="checkbox"> 裁白边</label>
+                    <label class="check-label"><input class="press" id="hide-bg" type="checkbox"> 隐藏页面背景</label>
+                    <label class="check-label"><input class="press" id="grayscale-print" type="checkbox"> 灰度打印</label>
+                    <label class="check-label"><input class="press" id="keep-layout" type="checkbox"> 换文件沿用</label>
                   </div>
-                  <div class="position-axes">
-                    <div class="position-row">
-                      <label for="offset-x">左右</label>
-                      <div class="stepper">
-                        <button class="icon-button press" type="button" data-nudge="x" data-delta="-0.5" aria-label="向左移动 0.5 毫米">←</button>
-                        <input id="offset-x" class="press" type="number" min="-50" max="50" step="0.1" value="0">
-                        <button class="icon-button press" type="button" data-nudge="x" data-delta="0.5" aria-label="向右移动 0.5 毫米">→</button>
-                      </div>
-                    </div>
-                    <div class="position-row">
-                      <label for="offset-y">上下</label>
-                      <div class="stepper">
-                        <button class="icon-button press" type="button" data-nudge="y" data-delta="-0.5" aria-label="向上移动 0.5 毫米">↑</button>
-                        <input id="offset-y" class="press" type="number" min="-50" max="50" step="0.1" value="0">
-                        <button class="icon-button press" type="button" data-nudge="y" data-delta="0.5" aria-label="向下移动 0.5 毫米">↓</button>
-                      </div>
-                    </div>
+                  <label class="layout-select" id="profile-select-row">
+                    <span>排版模式</span>
+                    <span class="select-wrap">
+                      <select id="print-profile" class="control press">
+                        <option value="auto">自动</option>
+                        <option value="office">办公</option>
+                        <option value="label">标签</option>
+                      </select>
+                      <i data-icon="down"></i>
+                    </span>
+                  </label>
+                <div class="popup-foot"><small>更改即时生效</small><button class="button-subtle" type="button" data-reset-options>恢复本组默认</button></div>
+              </section>
+
+              <button type="button" class="settings-trigger press" id="advanced-disclosure" aria-controls="advanced-options" aria-expanded="false">
+                  <span>画质增强</span>
+                  <span class="disclosure-meta"><span id="advanced-summary" class="pill pill-compact" data-tone="muted">默认</span><i data-icon="down"></i></span>
+                </button>
+              <section class="settings-popup" hidden id="advanced-options" aria-label="画质增强">
+                <div class="popup-head"><h3>画质增强</h3><button class="button-subtle" type="button" data-close-options>完成</button></div>
+                <div class="content-toggles">
+                    <label class="check-label"><input class="press" id="smart-sharpen" type="checkbox"><span>智能清晰<small>增强文字与线条轮廓</small></span></label>
+                    <label class="check-label"><input class="press" id="lowres-enhance" type="checkbox"><span>低分辨率条码增强<small>用于小尺寸条码和标签</small></span></label>
+                    <label class="check-label"><input class="press" id="as-image" type="checkbox"><span>作为图像打印<small>适用于字体或图形显示异常的文档</small></span></label>
                   </div>
-                </fieldset>
-              </details>
-              <div class="field copies-field">
-                <label for="copies" id="copies-label">份数</label>
-                <div class="stepper">
-                  <button id="copy-minus" class="icon-button press" type="button" aria-label="减少份数" data-icon="minus"></button>
-                  <input id="copies" type="number" class="press" aria-label="打印份数" min="1" max="99" inputmode="numeric" value="1">
-                  <button id="copy-plus" class="icon-button press" type="button" aria-label="增加份数" data-icon="plus"></button>
-                </div>
+                  <div class="toolset">
+                    <button class="button-subtle press" id="open-rectify" type="button">页面矫正</button>
+                    <button class="button-subtle press" id="more-print" type="button">高级副本</button>
+                    <button class="button-subtle press" id="restore-source" type="button" hidden>还原原稿</button>
+                  </div>
+                <div class="popup-foot"><small>更改即时生效</small><button class="button-subtle" type="button" data-reset-options>恢复本组默认</button></div>
+              </section>
+
+              <div class="print-extras">
+                <button class="button-subtle press" id="pages-button" type="button"><span data-icon="jobs"></span><span id="pages-button-label">多文档 / 范围</span></button>
+                <button class="button-subtle press" id="edit-media" type="button" hidden><span data-icon="crop"></span><span id="edit-media-label">裁剪</span></button>
+              </div>
+              <div class="proof-shortcuts" aria-label="快捷工具">
+                <button type="button" class="button-subtle press" data-overlay-tab="watermark">水印</button>
+                <button type="button" class="button-subtle press" data-overlay-tab="header">页眉</button>
+                <button type="button" class="button-subtle press" data-overlay-tab="pagenum">页码</button>
+                <button type="button" class="button-subtle press" data-overlay-tab="split">分割</button>
               </div>
             </div>
             </div>
             <div class="submit-area">
+              <div id="copy-order" class="muted" role="status" hidden></div>
               <div id="parameter-summary" class="muted"></div>
-              <div id="risk-note" class="notice-banner" role="status" hidden>
-                <span class="notice-icon" data-icon="warning" aria-hidden="true"></span>
-                <span class="notice-text"></span>
-                <button type="button" class="button-subtle press" id="adjust-risk">适应并居中</button>
-              </div>
-              <div id="paper-notice" class="notice-banner" hidden role="alert">
-                <span class="notice-icon" data-icon="warning" aria-hidden="true"></span>
-                <span class="notice-text"></span>
-                <button id="accept-paper" type="button" class="press button-subtle">确认当前纸张</button>
-              </div>
               <button id="choose-printer" class="button button-primary press" type="button" hidden>选择打印机</button>
               <div id="summary-printer" class="muted"></div>
               <div class="job-summary"><span id="settings-summary">A4 · 1 份</span><span id="submit-state">正在连接</span></div>
@@ -559,19 +699,67 @@
   </main>
   </div>
   <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
+  <dialog class="panel" id="advanced-print">
+    <form id="advanced-form">
+      <div class="panel-heading"><h2>高级处理</h2><button type="button" class="icon-button" id="advanced-close" aria-label="关闭" data-icon="close"></button></div>
+      <p class="muted">选定页面会转为图像 PDF，副本中的文字无法搜索。原文件不变。</p>
+      <div class="advanced-fields">
+        <label>打印方式<select id="arrange" class="control"><option value="normal">逐页</option><option value="view">当前可见视图</option><option value="book">小册子 · 横向对折</option><option value="split">分割 · 左右两页</option><option value="vertical">分割 · 上下两页</option></select></label>
+        <label>打印内容<select id="annotations" class="control"><option value="yes">文档与打印标注</option><option value="no">仅文档</option></select></label>
+        <label>四边页边距（mm）<input class="control" id="inset" type="number" min="0" max="100" step="0.1" required value="0"></label>
+        <label>自定义比例（%）<input class="control" id="percent" type="number" min="10" max="400" required value="100"></label>
+        <label>页眉<input class="control" id="heading-text" maxlength="48" placeholder="选填"></label>
+        <label>水印<input class="control" id="stamp" maxlength="24" placeholder="选填"></label>
+      </div>
+      <div class="advanced-checks">
+        <label><input type="checkbox" id="backwards">逆序打印</label>
+        <label><input type="checkbox" id="page-id">添加页码</label>
+        <label><input type="checkbox" id="mono">灰度打印</label>
+        <label><input type="checkbox" id="clean">淡化浅色背景</label>
+        <label><input type="checkbox" id="sharpen">增强对比度</label>
+        <label><input type="checkbox" id="anchor" checked>自动居中</label>
+        <label><input type="checkbox" id="shrink">仅缩小过大页面</label>
+      </div>
+      <p class="muted" id="advanced-note" role="status"></p>
+      <div class="dialog-footer"><button type="reset" class="button-subtle">重置</button><button class="button button-primary" id="make-proof">生成预览副本</button></div>
+    </form>
+  </dialog>
   <dialog id="photo-tools" aria-label="图像与文档处理">
     <div class="panel-heading">
       <h2 id="photo-title">裁剪</h2>
       <button class="icon-button press" id="photo-close" type="button" aria-label="关闭裁剪窗口" data-icon="close"></button>
     </div>
-    <div id="edit-stage"><canvas id="edit-canvas"></canvas></div>
+    <div class="crop-layout">
+      <div class="crop-workspace">
+        <div class="crop-toolbar" role="toolbar" aria-label="裁剪工具">
+          <div><button type="button" data-crop-mode="draw" aria-pressed="true">框选</button><button type="button" data-crop-mode="pan" aria-pressed="false">平移</button><button type="button" id="crop-grid" aria-pressed="false">网格</button></div>
+          <div><button type="button" id="crop-undo" aria-label="撤销裁剪" title="撤销">↶</button><button type="button" id="crop-redo" aria-label="重做裁剪" title="重做">↷</button></div>
+          <div><button type="button" id="crop-minus" aria-label="缩小">−</button><button type="button" id="crop-fit" title="适应窗口">适应</button><button type="button" id="crop-plus" aria-label="放大">＋</button></div>
+        </div>
+        <div id="edit-stage"><canvas id="edit-canvas" tabindex="0" aria-label="裁剪画布，拖动框选或调整边缘，方向键移动选区"></canvas></div>
+        <div class="crop-readout"><span>选区尺寸　<output id="crop-size"></output></span><button class="button-subtle" type="button" id="crop-focus">放大选区</button></div>
+      </div>
+      <section class="crop-settings" aria-label="裁剪设置">
+        <h3>区域调整</h3>
+        <div class="segmented">
+          <button type="button" id="crop-smart" aria-pressed="false">智能选区</button>
+          <button type="button" id="crop-manual" aria-pressed="true">手动选区</button>
+        </div>
+        <label>页边距单位<select id="crop-unit" class="control"><option value="10">厘米</option><option value="1">毫米</option><option value="25.4">英寸</option></select></label>
+        <div id="crop-margins"></div>
+        <label><input id="crop-lock" type="checkbox">固定宽高比例</label>
+        <label id="crop-pages">页面范围<select id="crop-range" class="control"><option value="current">当前页面</option><option value="all">全部页面</option><option value="odd">奇数页</option><option value="even">偶数页</option><option value="custom">指定页码</option></select></label>
+        <input class="control" id="crop-custom" aria-label="指定页码" placeholder="例如 1,3-5" hidden>
+        <button type="button" class="button button-primary press" id="photo-use">立即裁剪</button>
+      </section>
+    </div>
     <p class="muted" id="photo-tip" role="status"></p>
     <div class="dialog-footer">
-      <button class="button-subtle press" id="photo-reset" type="button">原图</button>
+      <button class="button-subtle press" id="photo-reset" type="button">重置</button>
       <div class="toolset">
         <button class="button button-secondary press" id="photo-auto" type="button">自动纠偏</button>
         <button class="button button-secondary press" id="photo-preview" type="button">查看效果</button>
-        <button class="button button-primary press" id="photo-use" type="button">应用</button>
+
       </div>
     </div>
   </dialog>
@@ -623,65 +811,35 @@
       <div id="batch-bulk" class="bulk-bar" hidden>
         <label class="bulk-field">
           <span>统一页码</span>
-          <input class="control press" id="bulk-range" placeholder="全部页" aria-label="统一页码">
+          <input class="control press" id="bulk-range" placeholder="留空不修改" aria-label="统一页码">
         </label>
         <label class="bulk-field">
           <span>统一份数</span>
-          <input class="control press" id="bulk-copies" placeholder="跟随主设置" min="1" max="99" type="number" aria-label="统一份数">
+          <input class="control press" id="bulk-copies" placeholder="留空不修改" min="1" max="99" type="number" aria-label="统一份数">
         </label>
         <button class="button button-secondary press" id="bulk-apply" type="button">应用到全部</button>
       </div>
-      <p class="muted batch-hint">点击文件名切换预览；页码留空打印全部，份数留空跟随主设置。</p>
-      <p class="muted batch-hint" id="sort-tip">拖动缩略图排序，或点击右侧上下按钮调整顺序。</p>
+      <p class="muted batch-hint" id="sort-tip">拖动卡片或用上下按钮排序，点文件名切换预览。份数留空时跟随主设置。</p>
       <div id="batch-list"></div>
-      <div class="shortcut-bar" role="group" aria-label="快捷页码">
-        <button class="button-subtle press" id="current-only" type="button">仅当前页</button>
-        <button class="button-subtle press" id="odd-only" type="button">奇数页</button>
-        <button class="button-subtle press" id="even-only" type="button">偶数页</button>
-        <button class="button-subtle press" id="all-pages" type="button">全部页</button>
-      </div>
-      <div class="layout-options">
-        <label class="layout-select">
-          <span>排版模式</span>
-          <span class="select-wrap">
-            <select id="print-profile" class="control press">
-              <option value="auto">自动</option>
-              <option value="office">办公</option>
-              <option value="label">标签</option>
-            </select>
-            <i data-icon="down"></i>
-          </span>
-        </label>
-        <label class="layout-select" id="impose-label">
-          <span>每面页数</span>
-          <span class="select-wrap">
-            <select class="control press" id="nup">
-              <option value="1">1 页</option>
-              <option value="2">2 页</option>
-              <option value="4">4 页</option>
-            </select>
-            <i data-icon="down"></i>
-          </span>
-        </label>
-        <label class="check-label"><input class="press" id="auto-rotate" type="checkbox"> 自动旋转</label>
-        <label class="check-label"><input class="press" id="trim" type="checkbox"> 裁白边</label>
-        <label class="check-label"><input class="press" id="keep-layout" type="checkbox"> 换文件沿用排版</label>
+      <div class="batch-end"><span id="batch-selection" role="status"></span>
+        <button type="button" class="button-subtle" id="batch-clear">重置页码和份数</button>
       </div>
       <p id="match-result" class="muted" role="status"></p>
     </div>
     <div id="preset-tools" hidden>
       <p class="muted" id="preset-queue"></p>
+      <section id="template-tools" hidden>
+        <h3>标签尺寸</h3>
+        <div id="template-list"></div>
+      </section>
+      <h3 id="preset-heading">打印方案</h3>
       <div id="preset-list"></div>
       <div class="toolset preset-save-row">
+        <select id="preset-kind" class="control" aria-label="保存类型" hidden><option value="preset">打印方案</option><option value="template">标签尺寸</option></select>
         <input id="preset-name" class="control press" maxlength="36" placeholder="输入方案名称" aria-label="方案名称">
         <button class="button button-primary press" id="preset-save" type="button">保存当前方案</button>
       </div>
-      <p class="muted">保存这台打印机的纸张、方向、缩放、色彩、双面、排版和位置。新任务默认一份。</p>
-    </div>
-    <div id="template-tools" hidden>
-      <p class="muted">选择常用尺寸，或保存当前尺寸、间隙与位置。</p>
-      <div id="template-list"></div>
-      <button class="button button-secondary press" id="save-template" type="button">保存当前模板</button>
+      <p class="muted" id="preset-help"></p>
     </div>
     <p id="tools-error" class="field-error" role="alert"></p>
     <div class="dialog-footer" id="tools-footer">
@@ -708,6 +866,110 @@
         <button value="ok" class="button button-primary press" id="confirm-ok">确认</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="device-props-dialog" class="panel" aria-labelledby="props-title">
+    <div class="panel-heading">
+      <h2 id="props-title">打印机属性</h2>
+      <button type="button" class="icon-button press" id="props-close" aria-label="关闭" data-icon="close"></button>
+    </div>
+    <div class="props-head">
+      <strong id="props-name">办公打印机</strong>
+      <span id="props-status" class="pill pill-compact" data-tone="muted">预览模式</span>
+    </div>
+    <dl class="maintenance-facts" id="props-facts">
+      <div><dt>连接端口</dt><dd id="props-port">—</dd></div>
+      <div><dt>当前纸张</dt><dd id="props-paper">—</dd></div>
+      <div><dt>可打印区域</dt><dd id="props-area">—</dd></div>
+      <div><dt>彩色 / 双面</dt><dd id="props-caps">—</dd></div>
+      <div class="props-wide"><dt>支持纸型</dt><dd id="props-forms">—</dd></div>
+    </dl>
+    <div class="dialog-footer">
+      <a class="button button-secondary press" id="props-system" href="ms-settings:printers">Windows 打印机设置</a>
+      <button type="button" class="button button-primary press" id="props-done">关闭</button>
+    </div>
+  </dialog>
+  <dialog id="margins-dialog" class="panel" aria-labelledby="margins-title">
+    <div class="panel-heading">
+      <h2 id="margins-title">页边距设置（mm）</h2>
+      <button type="button" class="icon-button press" id="margins-close" aria-label="关闭" data-icon="close"></button>
+    </div>
+    <div class="segmented margin-presets" id="margin-preset-tabs" role="group" aria-label="边距预设">
+      <button type="button" class="press" data-margin-preset="default" aria-pressed="true">驱动默认</button>
+      <button type="button" class="press" data-margin-preset="none" aria-pressed="false">无边距</button>
+      <button type="button" class="press" data-margin-preset="narrow" aria-pressed="false">窄 6mm</button>
+      <button type="button" class="press" data-margin-preset="normal" aria-pressed="false">标准 12.7</button>
+      <button type="button" class="press" data-margin-preset="custom" aria-pressed="false">自定义</button>
+    </div>
+    <div class="margin-inputs">
+      <label>上（mm）<input id="margin-top" class="control press" type="number" min="0" max="60" step="0.5" value="0"></label>
+      <label>下（mm）<input id="margin-bottom" class="control press" type="number" min="0" max="60" step="0.5" value="0"></label>
+      <label>左（mm）<input id="margin-left" class="control press" type="number" min="0" max="60" step="0.5" value="0"></label>
+      <label>右（mm）<input id="margin-right" class="control press" type="number" min="0" max="60" step="0.5" value="0"></label>
+    </div>
+    <p class="muted" id="margins-hint">设为「驱动默认」时按打印机自身硬件边距排布；其他预设将在预览中显示蓝色虚线参考框。</p>
+    <div class="dialog-footer">
+      <button type="button" class="button-subtle press" id="margins-reset">恢复默认</button>
+      <button type="button" class="button button-primary press" id="margins-done">完成</button>
+    </div>
+  </dialog>
+  <dialog id="overlay-dialog" class="panel" aria-labelledby="overlay-title">
+    <div class="panel-heading">
+      <h2 id="overlay-title">页面编辑与标注</h2>
+      <button type="button" class="icon-button press" id="overlay-close" aria-label="关闭" data-icon="close"></button>
+    </div>
+    <div class="segmented overlay-tabs" id="overlay-tabs" role="tablist" aria-label="编辑类别">
+      <button type="button" class="press" data-overlay-pane="watermark" role="tab" aria-selected="true">水印</button>
+      <button type="button" class="press" data-overlay-pane="header" role="tab" aria-selected="false">页眉</button>
+      <button type="button" class="press" data-overlay-pane="pagenum" role="tab" aria-selected="false">页码</button>
+      <button type="button" class="press" data-overlay-pane="split" role="tab" aria-selected="false">分割</button>
+      <button type="button" class="press" data-overlay-pane="crop" role="tab" aria-selected="false">裁剪</button>
+    </div>
+    <div class="overlay-pane" data-pane="watermark">
+      <label class="check-label"><input class="press" id="wm-enabled" type="checkbox"> 启用文字水印</label>
+      <div class="overlay-grid">
+        <label class="field-full">水印文字<input id="wm-text" class="control press" maxlength="32" placeholder="例如 内部资料 / 仅供核对" value="内部资料"></label>
+        <label>布局方式<span class="select-wrap"><select id="wm-layout" class="control press"><option value="tile">斜向平铺</option><option value="center">居中单条</option></select><i data-icon="down"></i></span></label>
+        <label>字号（pt）<input id="wm-size" class="control press" type="number" min="10" max="96" value="32"></label>
+        <label>透明度（%）<input id="wm-opacity" class="control press" type="number" min="5" max="80" step="5" value="16"></label>
+        <label>倾斜角度（°）<input id="wm-angle" class="control press" type="number" min="-90" max="90" step="5" value="-35"></label>
+      </div>
+    </div>
+    <div class="overlay-pane" data-pane="header" hidden>
+      <label class="check-label"><input class="press" id="hdr-enabled" type="checkbox"> 启用页眉</label>
+      <div class="overlay-grid">
+        <label class="field-full">页眉内容<input id="hdr-text" class="control press" maxlength="60" placeholder="例如 页坞办公 · 出库单"></label>
+        <label>对齐方式<span class="select-wrap"><select id="hdr-align" class="control press"><option value="center">居中</option><option value="left">居左</option><option value="right">居右</option></select><i data-icon="down"></i></span></label>
+        <label>字号（pt）<input id="hdr-size" class="control press" type="number" min="6" max="28" value="10"></label>
+      </div>
+    </div>
+    <div class="overlay-pane" data-pane="pagenum" hidden>
+      <label class="check-label"><input class="press" id="pn-enabled" type="checkbox"> 自动添加页码</label>
+      <div class="overlay-grid">
+        <label>页码格式<span class="select-wrap"><select id="pn-format" class="control press"><option value="slash">1 / N</option><option value="num">1</option><option value="zh">第 1 页 / 共 N 页</option></select><i data-icon="down"></i></span></label>
+        <label>显示位置<span class="select-wrap"><select id="pn-pos" class="control press"><option value="bottom-center">底部居中</option><option value="bottom-right">底部居右</option><option value="bottom-left">底部居左</option><option value="top-center">顶部居中</option><option value="top-right">顶部居右</option></select><i data-icon="down"></i></span></label>
+        <label>字号（pt）<input id="pn-size" class="control press" type="number" min="6" max="28" value="10"></label>
+      </div>
+    </div>
+    <div class="overlay-pane" data-pane="split" hidden>
+      <label class="check-label"><input class="press" id="split-enabled" type="checkbox"> 将每页拆分为多张拼接打印（海报拼贴）</label>
+      <div class="overlay-grid">
+        <label>横向列数<input id="split-cols" class="control press" type="number" min="1" max="4" value="2"></label>
+        <label>纵向行数<input id="split-rows" class="control press" type="number" min="1" max="4" value="1"></label>
+        <label>拼接重叠（mm）<input id="split-overlap" class="control press" type="number" min="0" max="30" step="1" value="0"></label>
+      </div>
+      <p class="muted">启用后会把当前纸页按行列均分放大输出，适合大幅面海报或长表格跨页拼贴。</p>
+    </div>
+    <div class="overlay-pane" data-pane="crop" hidden>
+      <p class="muted" id="overlay-crop-status">可在可视裁剪编辑器中框选页面区域、按厘米/毫米/英寸微调边界或执行拍照四角纠偏。</p>
+      <div class="toolset">
+        <button type="button" class="button button-primary press" id="overlay-open-crop">打开裁剪与纠偏编辑器</button>
+        <button type="button" class="button button-secondary press" id="overlay-clear-crop">清除当前裁剪</button>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" class="text-button text-button-danger press" id="overlay-clear-all">清除全部编辑</button>
+      <button type="button" class="button button-primary press" id="overlay-done">完成并预览</button>
+    </div>
   </dialog>
 </body>
 </html>

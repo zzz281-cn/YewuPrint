@@ -104,6 +104,16 @@ impl Printer {
         data: &[u8],
         record_job_id: impl FnOnce(u32) -> io::Result<()>,
     ) -> io::Result<u32> {
+        self.submit_repeated(title, data, 1, record_job_id)
+    }
+
+    pub fn submit_repeated(
+        &self,
+        title: &str,
+        data: &[u8],
+        repeat: u16,
+        record_job_id: impl FnOnce(u32) -> io::Result<()>,
+    ) -> io::Result<u32> {
         let title = wide(title);
         let raw = wide("RAW");
         let info = DOC_INFO_1W {
@@ -122,14 +132,16 @@ impl Printer {
             if unsafe { StartPagePrinter(self.0) } == 0 {
                 return Err(win_error("StartPagePrinter"));
             }
-            let mut written = 0;
-            if unsafe { WritePrinter(self.0, data.as_ptr().cast(), size, &mut written) } == 0 {
-                return Err(win_error("WritePrinter"));
-            }
-            if written != size {
-                return Err(io::Error::other(format!(
-                    "WritePrinter accepted {written}/{size} bytes"
-                )));
+            for _ in 0..repeat {
+                let mut written = 0;
+                if unsafe { WritePrinter(self.0, data.as_ptr().cast(), size, &mut written) } == 0 {
+                    return Err(win_error("WritePrinter"));
+                }
+                if written != size {
+                    return Err(io::Error::other(format!(
+                        "WritePrinter accepted {written}/{size} bytes"
+                    )));
+                }
             }
             if unsafe { EndPagePrinter(self.0) } == 0 {
                 return Err(win_error("EndPagePrinter"));

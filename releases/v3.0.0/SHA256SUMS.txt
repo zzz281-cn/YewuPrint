@@ -1,1 +1,1 @@
-91a3914239ad8ecbd8881901f17b2983613d559da2bd58e96c8e88293f084a4b  YewuPrint-v3.0.0-windows-x64.zip
+cb5a587ff0ee3a88a3e51002f7b0d3d67fb8b3b1bcb123d6cfd6852c1e5afe81  YewuPrint-v3.0.0-windows-x64.zip

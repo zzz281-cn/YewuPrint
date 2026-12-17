@@ -23,6 +23,10 @@ struct Receipt {
     pages: Vec<u32>,
     #[serde(default)]
     crop: Value,
+    #[serde(default, rename = "page_crops")]
+    page_crops: Value,
+    #[serde(default, rename = "page_copies")]
+    page_copies: Value,
     #[serde(default)]
     options: Value,
     #[serde(default)]
@@ -59,6 +63,10 @@ struct Item {
     copies: Option<u16>,
     #[serde(default)]
     crop: Value,
+    #[serde(default, rename = "page_crops")]
+    page_crops: Value,
+    #[serde(default, rename = "page_copies")]
+    page_copies: Value,
     #[serde(default)]
     selected: bool,
     #[serde(default)]
@@ -93,6 +101,14 @@ impl Item {
         }
         args["options"]["pages"] = json!(self.pages);
         args["options"]["crop"] = self.crop.clone();
+        if !trial && self.page_copies.is_object() {
+            args["copies"] = json!(1);
+            args["options"]["page_copies"] = self.page_copies.clone();
+            args["options"]["collate"] = json!(false);
+        }
+        if self.page_crops.is_object() {
+            args["options"]["page_crops"] = self.page_crops.clone();
+        }
         Ok(args)
     }
 }
@@ -172,7 +188,7 @@ fn restore(rows: &[Receipt], items: &[Item], printer: Option<&str>) -> Value {
             let fields = old.map(|r| {
                 json!({
                     "range":r.pages.iter().map(u32::to_string).collect::<Vec<_>>().join(","),
-                    "crop":r.crop,
+                    "crop":r.crop,"page_copies":r.page_copies,"page_crops":r.page_crops,
                     "copies":r.item_copies
                 })
             });
@@ -382,6 +398,8 @@ fn plan(
             item_copies: item.copies,
             pages: item.pages.clone(),
             crop: item.crop.clone(),
+            page_crops: item.page_crops.clone(),
+            page_copies: item.page_copies.clone(),
             ui: settings["ui"].clone(),
             options: snapshot["options"].clone(),
             snapshot: snapshot.to_string(),

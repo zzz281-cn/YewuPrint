@@ -132,15 +132,9 @@ impl Device {
         validate(item, false).err().unwrap_or_default()
     }
     fn restore(&self, mut item: Fields) -> Value {
-        let Some(form) = self.form(&item) else {
-            let warning = if self.forms.is_empty() {
-                ""
-            } else {
-                "原纸张已不可用，请核对当前纸张"
-            };
-            return json!({"warning":warning});
-        };
-        let warning = changed(&item, form);
+        if self.form(&item).is_none() {
+            return json!({});
+        }
         item.retain(|k, v| acceptable(k, v));
         if !self.color {
             item.remove("color");
@@ -152,7 +146,7 @@ impl Device {
             .or_insert_with(|| "auto".to_owned());
         item.entry("orientation".into())
             .or_insert_with(|| "portrait".to_owned());
-        json!({"warning":warning,"fields":item})
+        json!({"fields":item})
     }
     fn builtin(&self) -> Vec<Fields> {
         let mut list = Vec::new();
@@ -380,7 +374,7 @@ pub fn dispatch(data: Value) -> Result<Value, String> {
         Action::Issue { device, item } => Ok(device.issue(&item).into()),
         Action::Restore { device, item } => Ok(match serde_json::from_value(item) {
             Ok(item) => device.restore(item),
-            Err(_) => json!({"warning":"无法读取原设置，请重新选择纸张。"}),
+            Err(_) => json!({}),
         }),
         Action::Templates { saved } => {
             let mut items = named_items(saved);

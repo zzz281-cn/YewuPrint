@@ -2,6 +2,7 @@
 //! All geometry is in millimetres, relative to the physical sheet.
 pub mod batch;
 pub mod image;
+pub mod label;
 pub mod media;
 pub mod options;
 pub mod planning;

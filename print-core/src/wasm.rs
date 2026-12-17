@@ -95,6 +95,18 @@ pub extern "C" fn bounds(x: f64, y: f64, w: f64, h: f64, pw: u32, ph: u32) -> i3
     emit(&[x, y, w, h].map(f64::from))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn label_dots(w: usize, h: usize, cols: usize, rows: usize) -> usize {
+    INPUT.with_borrow(|data| {
+        NUMBERS.with_borrow(|v| {
+            OUTPUT.with_borrow_mut(|out| {
+                *out = label::dots(data, [w, h], [cols, rows], [v[0], v[1], v[2], v[3]]);
+                out.len()
+            })
+        })
+    })
+}
+
 fn quad() -> image::Quad {
     NUMBERS.with_borrow(|v| std::array::from_fn(|i| [v[i * 2], v[i * 2 + 1]]))
 }
