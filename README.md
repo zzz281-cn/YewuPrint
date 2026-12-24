@@ -4,6 +4,8 @@
 
 <h1 align="center">页坞打印 · YewuPrint</h1>
 
+<p align="center">简体中文 · <a href="README.en.md">English</a></p>
+
 <p align="center"><strong>把 Windows电脑上的 USB 打印机和标签机共享给整个局域网。</strong></p>
 
 <p align="center">
