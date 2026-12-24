@@ -45,6 +45,8 @@ Open **Printers** on the host to find USB devices and network printers advertise
 
 Open **Maintenance** to inspect ports, paper sizes, color support, and duplex settings. The main list shows confirmed online devices. **Other Windows queues** includes disconnected USB printers and WSD queues whose status is uncertain. Reconnect the device and select **Refresh status**.
 
+![Maintenance page showing printer status, paper size, color and duplex support, software updates, and data controls](docs/images/en/maintenance.png)
+
 ## Mobile printing
 
 On the host, open **Sharing** and enable sharing for each printer you want other people to use. You can share the office printer while keeping the label printer available only on the host.
