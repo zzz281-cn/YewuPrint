@@ -1172,3 +1172,19 @@ body input:is(.control,.press,#page-jump):user-invalid {border-color:var(--dange
 .page-count-grid label{display:flex;align-items:center;justify-content:space-between;background:var(--surface);border-radius:16px;padding:5px 8px;font-size:13px}
 #print-tools .page-count-grid input.control{width:62px;min-width:0;min-height:34px;height:34px;padding:0 4px;text-align:center;color:var(--accent);font-weight:600}
 .page-count-grid label:has(:disabled){opacity:.52}
+
+/* Keep all three orientation labels legible in the compact settings panel. */
+:lang(en) .print-grid #office-direction {
+  grid-template-columns: 0.7fr 1fr 1.3fr;
+}
+:lang(en) .print-grid #office-direction button {
+  padding-inline: 1px;
+  min-width: 0;
+  font-size: 11px;
+}
+:lang(en) .print-grid #office-direction button span { display: none; }
+:lang(en) .print-grid #open-margins { font-size: 11px; }
+:lang(en) .print-grid .settings-fields > * { min-width: 0; }
+:lang(en) .print-grid .settings-trigger { flex-wrap: wrap; }
+:lang(en) .print-grid .field-head { flex-wrap: wrap; }
+:lang(en) #content-annotations { font-size: 12px; padding-inline-start: 6px; }

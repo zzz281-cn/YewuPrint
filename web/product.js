@@ -209,7 +209,7 @@ export function mountProduct(workbench) {
     selection = name;
     if(!preserve){$('#queue-state').textContent=name?'正在读取':'';setTone('#queue-state',name?'info':'');}
     if(!name)$('#choose-printer').hidden=boot.queues.length===0;
-    if (!preserve || $('#submit-state').textContent === '读取队列失败') showMessage('#submit-error');
+    if (!preserve || ['读取队列失败', 'Cannot read queue'].includes($('#submit-state').textContent)) showMessage('#submit-error');
     $('#submit-state').textContent = name ? '正在读取设备能力' : boot.queues.length ? '请选择打印机' : '暂无可用打印机';
     setTone('#submit-state', name ? 'info' : 'warning');
     if (!preserve) workbench.setCapabilities(null);

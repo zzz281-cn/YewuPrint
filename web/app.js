@@ -268,7 +268,7 @@ function updateArea(paper) {
   product.layout(name, query).then(area => {
     if (revision !== layoutRevision) return;
     driverArea = area;
-    if ($('#submit-state').textContent === '纸张设置不可用') $('#submit-state').textContent = '可以打印';
+    if (['纸张设置不可用', 'Paper settings unavailable'].includes($('#submit-state').textContent)) $('#submit-state').textContent = '可以打印';
     areaPending = false;
     refresh();
   }).catch(error => {
@@ -702,7 +702,9 @@ $('#run-preflight').onclick=async()=>{
     if(ok){
       const fb=$('#feedback');
       fb.textContent='校对完成：当前文档符合纸张尺寸，无裁切风险。';
-      setTimeout(()=>{if(fb.textContent.startsWith('校对完成'))fb.textContent='';},3200);
+      setTimeout(() => {
+        if (/^(校对完成|Check complete|Paper size matches)/.test(fb.textContent)) fb.textContent = '';
+      }, 3200);
     }
   }catch(err){showFileError(err.message);}
 };
@@ -2221,3 +2223,4 @@ product = mountProduct({
   refresh,
 });
 product.showPage(pages.find((page) => !page.hidden)?.dataset.view);
+document.addEventListener('yewu-language-change', refresh);
