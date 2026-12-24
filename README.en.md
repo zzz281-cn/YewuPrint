@@ -26,7 +26,7 @@ You can print from a phone even if your printer has no Wi-Fi. Install YewuPrint 
 
 ## Choose your language
 
-Open the sidebar and select **English** or **简体中文** above the theme menu. On a phone, open the menu in the upper right first. Each browser remembers its own selection. The screenshots show the current source build. The linked v3.0.0 ZIP predates the language switch.
+Open the sidebar and select **English** or **简体中文** above the theme menu. On a phone, open the menu in the upper right first. Each browser remembers its own selection. The updated v3.0.0 ZIP includes both languages. If you installed an earlier v3.0.0 build, download and run the installer again to get the language switch.
 
 ## Quick start
 
